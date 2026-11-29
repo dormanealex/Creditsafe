@@ -1004,7 +1004,7 @@ STATIC PROCEDURE ListeSurveillance()
    cSource (par reference) decrit l'origine de la liste. */
 STATIC FUNCTION LitSurveillance( cSource )
 
-   LOCAL cPrefixe := Upper( Cfg( "PORTEFEUILLE", "PREFIXE_NOM", "DEBITEURS-" ) )
+   LOCAL cPrefixe := Upper( Cfg( "PORTEFEUILLE", "PREFIXE_NOM", "DEB-" ) )
    LOCAL hSuivi := SuiviSurveilles(), aListe := {}, hPort, cNom, aSoc, hC, h, cId, lOk := .T., nPort := 0
 
    IF Authentifier()
@@ -1035,7 +1035,7 @@ STATIC FUNCTION LitSurveillance( cSource )
          NEXT
       NEXT
       cSource := "Creditsafe (" + Upper( Cfg( "API", "ENVIRONNEMENT", "SANDBOX" ) ) + "), " + hb_ntos( nPort ) + ;
-                 " portefeuille(s) " + Cfg( "PORTEFEUILLE", "PREFIXE_NOM", "DEBITEURS-" ) + "..., complete par le fichier de suivi" + ;
+                 " portefeuille(s) " + Cfg( "PORTEFEUILLE", "PREFIXE_NOM", "DEB-" ) + "..., complete par le fichier de suivi" + ;
                  iif( lOk, "", "  -  ATTENTION : lecture incomplete d'un portefeuille (voir le journal)" )
    ELSE
       /* Creditsafe injoignable : ce que le suivi indique comme ajoute */
@@ -1146,10 +1146,10 @@ STATIC FUNCTION NavigateurSurveillance( aListe, nPos )
 
    /* largeurs exactes (0 = calculee pour remplir la largeur utile) */
    IF MaxCol() >= 131
-      aCols := { { "Portefeuille", "PORTF", 13 }, { LibCA(), "CA", LargeurCA( aListe ) }, { "Debiteur", "NOM_DEB", 22 }, ;
+      aCols := { { "Portefeuille", "PORTF", LargeurChamp( aListe, "PORTF", 12, 20 ) }, { LibCA(), "CA", LargeurCA( aListe ) }, { "Debiteur", "NOM_DEB", 22 }, ;
                  { "Societe surveillee", "CS_NOM", 0 }, { "SIREN", "SIREN", 9 }, { "Ville", "CS_VILLE", 14 }, { "Ajoutee le", "DATE", 10 } }
    ELSE
-      aCols := { { "Portefeuille", "PORTF", 13 }, { LibCA(), "CA", LargeurCA( aListe ) }, { "Debiteur", "NOM_DEB", 14 }, ;
+      aCols := { { "Portefeuille", "PORTF", LargeurChamp( aListe, "PORTF", 12, 20 ) }, { LibCA(), "CA", LargeurCA( aListe ) }, { "Debiteur", "NOM_DEB", 14 }, ;
                  { "Societe surveillee", "CS_NOM", 0 }, { "SIREN", "SIREN", 9 } }
    ENDIF
    nLibre := ( oB:nRight - oB:nLeft + 1 ) - ( Len( aCols ) - 1 ) * 3
@@ -1658,7 +1658,7 @@ STATIC PROCEDURE MiseEnSurveillance()
    LOCAL lLuhn     := Cfg( "CHAMPS", "CONTROLE_LUHN", "1" ) == "1"
    LOCAL nMax      := Val( Cfg( "GENERAL", "MAX_DEBITEURS", "0" ) )
    LOCAL nPause    := Val( Cfg( "API", "PAUSE_MS", "250" ) ) / 1000
-   LOCAL cPrefixe  := Cfg( "PORTEFEUILLE", "PREFIXE_NOM", "DEBITEURS-" )
+   LOCAL cPrefixe  := Cfg( "PORTEFEUILLE", "PREFIXE_NOM", "DEB-" )
    LOCAL cSerieDef := Cfg( "PORTEFEUILLE", "SERIE_PAR_DEFAUT", "ZZ" )
    LOCAL bFiltre, hVu := { => }, hPort, hStat := { => }
    LOCAL lParNom   := Cfg( "RECHERCHE", "PAR_NOM", "0" ) == "1"
@@ -2589,7 +2589,7 @@ STATIC PROCEDURE RecupereAlertes()
 
    LOCAL cFicAl    := CheminFichier( Cfg( "GENERAL", "FICHIER_ALERTES", "CsAlertes.dbf" ) )
    LOCAL cFicSuivi := CheminFichier( Cfg( "GENERAL", "FICHIER_SUIVI", "CsSuivi.dbf" ) )
-   LOCAL cPrefixe  := Upper( Cfg( "PORTEFEUILLE", "PREFIXE_NOM", "DEBITEURS-" ) )
+   LOCAL cPrefixe  := Upper( Cfg( "PORTEFEUILLE", "PREFIXE_NOM", "DEB-" ) )
    LOCAL nJours    := Val( Cfg( "ALERTES", "JOURS", "30" ) )
    LOCAL lMarquer  := Cfg( "ALERTES", "MARQUER_TRAITEES", "0" ) == "1"
    LOCAL lNonTrt   := Cfg( "ALERTES", "SEULEMENT_NON_TRAITEES", "1" ) == "1"
@@ -3429,6 +3429,15 @@ STATIC FUNCTION TagSerieCfg()
 STATIC FUNCTION LongGroupe()
    RETURN Max( 1, Min( 20, Val( Cfg( "PORTEFEUILLE", "LONGUEUR_GROUPE", "2" ) ) ) )
 
+/* Largeur d'une colonne d'apres les valeurs de la liste, entre nMin et nMax */
+STATIC FUNCTION LargeurChamp( aListe, cChamp, nMin, nMax )
+
+   LOCAL n := nMin
+
+   AEval( aListe, {| h | n := Max( n, Len( AllTrim( ToS( hb_HGetDef( h, cChamp, "" ) ) ) ) ) } )
+
+   RETURN Min( nMax, n )
+
 /* Largeur de la colonne de l'identifiant : libelle et valeurs de la liste (7 a 12 caracteres) */
 STATIC FUNCTION LargeurCA( aListe )
 
@@ -3802,7 +3811,7 @@ STATIC FUNCTION IniParDefaut( lSC )
       "PAUSE_MS=250" + CRLF + ;
       "TIMEOUT_S=60" + CRLF + CRLF + ;
       "[PORTEFEUILLE]" + CRLF + ;
-      "PREFIXE_NOM=" + iif( lSC, "SC-DEBITEURS-", "DEBITEURS-" ) + CRLF + ;
+      "PREFIXE_NOM=" + iif( lSC, "SC-DEB-", "DEB-" ) + CRLF + ;
       "CHAMP_GROUPE=" + iif( lSC, "DATE", "" ) + CRLF + ;
       "LONGUEUR_GROUPE=" + iif( lSC, "7", "2" ) + CRLF + ;
       "SERIE_PAR_DEFAUT=" + iif( lSC, "0000-00", "ZZ" ) + CRLF + ;
