@@ -98,6 +98,47 @@ des portefeuilles, etc. Les identifiants peuvent être mis dans les variables d'
 | | DATE | `DTOS(D_EVT)` |
 | | CSID | `CS_ID` |
 
+## Deux modes d'utilisation : 11bis et SC
+
+Le programme gère deux fichiers de débiteurs, chacun avec son propre fichier de paramètres, et donc ses propres
+fichiers de suivi, d'alertes, de journal, de dernières séries (`.etat`) et d'arrêt :
+
+| | Mode **11bis** (par défaut) | Mode **SC** |
+|---|---|---|
+| Paramètres | `creditsafe.ini` | `SCcreditsafe.ini` |
+| Débiteurs | `DebSiren.dbf` | `Scdeb1.dbf` |
+| Identifiant du débiteur | `CA` | `NUMERODOSS` (affiché « Dossier ») |
+| Séries | 3 premiers caractères de `CA`, tag `CA` | 4 premiers caractères de `CODERELA`, tag `CODERELA` |
+| Filtre | `AllTrim(TYPDEB)=="PROF"` | `SD>0` (montant dû) |
+| Portefeuilles | `DEBITEURS-` + 2 premières lettres du CA | `SC-DEBITEURS-` + **mois du champ `DATE`** (ex. `SC-DEBITEURS-2026-11`, `0000-00` sans date) |
+| Suivi / alertes | `CsSuivi.dbf` / `CsAlertes.dbf` | `SCSuivi.dbf` / `SCAlertes.dbf` |
+| Journal | `creditsafe.log` | `SCcreditsafe.log` |
+
+**Choisir le mode** : mot-clé `SC` (ou `11BIS`) sur la ligne de commande, à n'importe quelle place après la fonction.
+
+```
+creditsafe SC                          (menu en mode SC)
+creditsafe SURVEIL ABCD,EFGH SC        (tâche planifiée en mode SC)
+creditsafe ALERTES SC
+creditsafe SURVEIL PJB                 (mode 11bis, comme avant)
+```
+
+Dans le menu, l'en-tête affiche le mode, et le choix **M. Changer de mode** bascule de l'un à l'autre (paramètres,
+journal et dernières séries rechargés). Le fichier `SCcreditsafe.ini` du dépôt n'a pas d'identifiants : renseignez
+`UTILISATEUR` et `MOT_DE_PASSE` (ou utilisez les variables `CREDITSAFE_USER` / `CREDITSAFE_PASSWORD`, communes aux
+deux modes).
+
+Paramètres qui distinguent les modes (dans chaque `.ini`) :
+
+* `[GENERAL] NOM_MODE` : nom affiché (11bis, SC) ;
+* `[CHAMPS] CA` et `LIBELLE_CA` : champ et libellé de l'identifiant du débiteur ;
+* `[SELECTION] CHAMP_SERIE`, `LONGUEUR_SERIE`, `TAG_SERIE` : champ, longueur et tag d'index des séries ;
+* `[PORTEFEUILLE] CHAMP_GROUPE`, `LONGUEUR_GROUPE` : regroupement en portefeuilles. Un champ date donne un portefeuille
+  par mois (`AAAA-MM`) ; vide = 2 premières lettres du CA, sinon de CODERELA (mode 11bis).
+
+Si la colonne `SERIE` d'un fichier de suivi existant est trop courte pour le regroupement choisi, elle est élargie
+automatiquement (ancienne version gardée sous `<suivi>_av.dbf`).
+
 ## Sélection par séries
 
 Une **série** est formée des **3 premiers caractères du CA** (en majuscules). Pour ne traiter que certaines séries :
