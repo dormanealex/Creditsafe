@@ -54,24 +54,38 @@ STATIC s_cMarqueSeries := ""   /* origine des series affichee dans le menu (dern
 
 /* -------------------------------------------------------------------------- */
 
-PROCEDURE Main( cMode, cArg2, cArg3 )
+PROCEDURE Main( cMode, cArg2, cArg3, cArg4 )
 
-   LOCAL cIni, cSeries := NIL, lValides := .T.
+   LOCAL cIni, cSeries := NIL, lValides := .T., cNomMode := "", aArgs := {}, c
 
    /* sans argument : menu. Les taches planifiees doivent indiquer le mode (SURVEIL, ALERTES) */
    hb_default( @cMode, "MENU" )
    cMode := Upper( AllTrim( cMode ) )
-   /* 2e argument : series (ABC,DEF ou TOUT), puis fichier .ini ; ancienne forme : fichier .ini en 2e */
-   IF EstListeSeries( cArg2 )
-      cSeries := cArg2
-      cIni    := cArg3
-   ELSE
-      cIni := cArg2
-      IF EstListeSeries( cArg3 )
-         cSeries := cArg3
+   /* mode d'utilisation (SC ou 11BIS) : mot-cle a n'importe quelle place ; "creditsafe SC" = menu en mode SC */
+   IF EstNomMode( cMode )
+      cNomMode := cMode
+      cMode    := "MENU"
+   ENDIF
+   FOR EACH c IN { cArg2, cArg3, cArg4 }
+      IF HB_ISSTRING( c ) .AND. ! Empty( c )
+         IF EstNomMode( c )
+            cNomMode := Upper( AllTrim( c ) )
+         ELSE
+            AAdd( aArgs, c )
+         ENDIF
+      ENDIF
+   NEXT
+   /* puis : series (ABC,DEF ou TOUT) et fichier .ini ; ancienne forme : fichier .ini en premier */
+   IF Len( aArgs ) >= 1 .AND. EstListeSeries( aArgs[ 1 ] )
+      cSeries := aArgs[ 1 ]
+      cIni    := iif( Len( aArgs ) >= 2, aArgs[ 2 ], NIL )
+   ELSEIF Len( aArgs ) >= 1
+      cIni := aArgs[ 1 ]
+      IF Len( aArgs ) >= 2 .AND. EstListeSeries( aArgs[ 2 ] )
+         cSeries := aArgs[ 2 ]
       ENDIF
    ENDIF
-   hb_default( @cIni, hb_FNameExtSet( hb_ProgName(), ".ini" ) )
+   hb_default( @cIni, IniDuMode( cNomMode ) )
 
    SET DATE FRENCH
    SET CENTURY ON
@@ -80,7 +94,7 @@ PROCEDURE Main( cMode, cArg2, cArg3 )
    SET AUTOPEN ON
    rddSetDefault( "SIXCDX" )
 
-   IF ! ChargeConfig( cIni )
+   IF ! ChargeConfig( cIni, cNomMode == "SC" )
       RETURN
    ENDIF
    AppliqueConfig()
@@ -90,7 +104,7 @@ PROCEDURE Main( cMode, cArg2, cArg3 )
       ListeSeries( cSeries, @lValides )
       IF ! lValides
          CsLog( "ERREUR : series invalides sur la ligne de commande : " + cSeries + ;
-                " (3 lettres ou chiffres par serie, separees par des virgules, ou TOUT)" )
+                " (" + hb_ntos( LongSerie() ) + " lettres ou chiffres par serie, separees par des virgules, ou TOUT)" )
          IF s_nLog != -1
             FClose( s_nLog )
          ENDIF
@@ -133,7 +147,7 @@ STATIC PROCEDURE AppliqueConfig()
 /* Execute une fonction (SURVEIL, ALERTES, TEST) en la tracant dans le log */
 STATIC PROCEDURE Execute( cMode )
 
-   CsLog( "===== Debut " + cMode + " - API " + s_cBaseUrl + iif( s_lSimul, " - MODE SIMULATION", "" ) + " =====" )
+   CsLog( "===== Debut " + cMode + " [mode " + NomMode() + "] - API " + s_cBaseUrl + iif( s_lSimul, " - MODE SIMULATION", "" ) + " =====" )
 
    DO CASE
    CASE cMode == "SURVEIL"
@@ -184,6 +198,7 @@ STATIC PROCEDURE MenuPrincipal()
                   "7. Societes sous surveillance", ;
                   "8. Passer en mode " + iif( s_lSimul, "REEL", "SIMULATION" ), ;
                   "9. Nombre maximum de debiteurs a traiter", ;
+                  "M. Changer de mode (passer en " + iif( Upper( NomMode() ) == "SC", "11bis", "SC" ) + ")", ;
                   "P. Modifier les parametres (Bloc-notes)", ;
                   "J. Consulter le journal (Bloc-notes)", ;
                   "0. Quitter" }
@@ -191,7 +206,7 @@ STATIC PROCEDURE MenuPrincipal()
       nChoix := ChoixMenu( aItems, 11, Int( ( MaxCol() - 51 ) / 2 ), 52, nChoix )
 
       DO CASE
-      CASE nChoix == 0 .OR. nChoix == 12 .OR. s_lFermer
+      CASE nChoix == 0 .OR. nChoix == 13 .OR. s_lFermer
          lFin := .T.
          nChoix := 1
       CASE nChoix == 1
@@ -222,8 +237,10 @@ STATIC PROCEDURE MenuPrincipal()
       CASE nChoix == 9
          SaisieMaxDebiteurs()
       CASE nChoix == 10
-         ModifieParametres()
+         ChangeMode()
       CASE nChoix == 11
+         ModifieParametres()
+      CASE nChoix == 12
          OuvreBlocNotes( CheminFichier( Cfg( "GENERAL", "FICHIER_LOG", "creditsafe.log" ) ) )
       ENDCASE
    ENDDO
@@ -371,6 +388,7 @@ STATIC PROCEDURE EnteteMenu()
    LOCAL nMax := Val( Cfg( "GENERAL", "MAX_DEBITEURS", "0" ) )
 
    @ 1, 2 SAY "CREDITSAFE - Surveillance des debiteurs professionnels"
+   @ 1, MaxCol() - 14 SAY PadC( "MODE " + Upper( NomMode() ), 13 ) COLOR "N/BG"
    @ 2, 2 SAY Replicate( "-", MaxCol() - 3 )
    @ 3, 2 SAY "Parametres    : " + Left( s_cIniFile, 60 )
    @ 4, 2 SAY "Debiteurs     : " + Left( CheminFichier( Cfg( "GENERAL", "FICHIER_DEBITEURS", "DebSiren.dbf" ) ), 60 )
@@ -474,7 +492,8 @@ STATIC PROCEDURE SaisieSeries()
    LOCAL GetList := {}
 
    @ LIG_BOUTONS, 0 CLEAR TO LIG_BOUTONS + 1, MaxCol()
-   @ LIG_BOUTONS, 2 SAY "Series a traiter : 3 caracteres du CA, separees par des virgules (ex. ABC,DEF). Vide = tout le fichier."
+   @ LIG_BOUTONS, 2 SAY "Series a traiter : " + hb_ntos( LongSerie() ) + " premiers caracteres de " + ChampSerie() + ;
+                        ", separees par des virgules. Vide = tout le fichier."
    @ LIG_BOUTONS + 1, 2 SAY "Series :" GET cSer PICTURE "@!" VALID SeriesSaisieOK( cSer )
    READ
    IF LastKey() != K_ESC
@@ -491,7 +510,7 @@ STATIC FUNCTION SeriesSaisieOK( cSer )
    ListeSeries( cSer, @lValides )
    IF ! lValides
       @ LIG_BOUTONS, 0 CLEAR TO LIG_BOUTONS, MaxCol()
-      @ LIG_BOUTONS, 2 SAY "Series invalides : 3 lettres ou chiffres par serie, separees par des virgules (ex. ABC,DEF)." COLOR "GR+/B"
+      @ LIG_BOUTONS, 2 SAY "Series invalides : " + hb_ntos( LongSerie() ) + " lettres ou chiffres par serie, separees par des virgules." COLOR "GR+/B"
    ENDIF
 
    RETURN lValides
@@ -803,10 +822,10 @@ STATIC FUNCTION NavigateurAVerifier( aListe, nPos, nNoteMin )
       la largeur de "Societe proposee" (0 ci-dessous) est calculee.
       Derniere colonne : Confiance = note (3) + espace + barre de LV_BARRE cases, dessinee par BarresListe(). */
    IF MaxCol() >= 131
-      aCols := { { "CA", "CA", 7 }, { "Debiteur", "NOM_DEB", 22 }, { "CP", "CP_DEB", 5 }, { "Ville", "VILLE_DEB", 14 }, ;
+      aCols := { { LibCA(), "CA", LargeurCA( aListe ) }, { "Debiteur", "NOM_DEB", 22 }, { "CP", "CP_DEB", 5 }, { "Ville", "VILLE_DEB", 14 }, ;
                  { "Societe proposee", "CS_NOM", 0 }, { "Ville societe", "CS_VILLE", 14 }, { "SIREN", "SIREN", 9 } }
    ELSE
-      aCols := { { "CA", "CA", 7 }, { "Debiteur", "NOM_DEB", 14 }, { "CP", "CP_DEB", 5 }, ;
+      aCols := { { LibCA(), "CA", LargeurCA( aListe ) }, { "Debiteur", "NOM_DEB", 14 }, { "CP", "CP_DEB", 5 }, ;
                  { "Societe proposee", "CS_NOM", 0 }, { "SIREN", "SIREN", 9 } }
    ENDIF
    nLibre := ( oB:nRight - oB:nLeft + 1 ) - ( LV_CONF + Len( aCols ) * 3 )
@@ -1127,10 +1146,10 @@ STATIC FUNCTION NavigateurSurveillance( aListe, nPos )
 
    /* largeurs exactes (0 = calculee pour remplir la largeur utile) */
    IF MaxCol() >= 131
-      aCols := { { "Portefeuille", "PORTF", 13 }, { "CA", "CA", 7 }, { "Debiteur", "NOM_DEB", 22 }, ;
+      aCols := { { "Portefeuille", "PORTF", 13 }, { LibCA(), "CA", LargeurCA( aListe ) }, { "Debiteur", "NOM_DEB", 22 }, ;
                  { "Societe surveillee", "CS_NOM", 0 }, { "SIREN", "SIREN", 9 }, { "Ville", "CS_VILLE", 14 }, { "Ajoutee le", "DATE", 10 } }
    ELSE
-      aCols := { { "Portefeuille", "PORTF", 13 }, { "CA", "CA", 7 }, { "Debiteur", "NOM_DEB", 14 }, ;
+      aCols := { { "Portefeuille", "PORTF", 13 }, { LibCA(), "CA", LargeurCA( aListe ) }, { "Debiteur", "NOM_DEB", 14 }, ;
                  { "Societe surveillee", "CS_NOM", 0 }, { "SIREN", "SIREN", 9 } }
    ENDIF
    nLibre := ( oB:nRight - oB:nLeft + 1 ) - ( Len( aCols ) - 1 ) * 3
@@ -1232,7 +1251,7 @@ STATIC FUNCTION DetailAVerifier( aListe, nInd )
       ELSE
          DispBox( 1, 0, 6, MaxCol(), B_SINGLE + " ", "W+/B" )
          @ 1, 2 SAY " Debiteur " COLOR "W+/B"
-         @ 2, 3 SAY "CA       : " + h[ "CA" ]
+         @ 2, 3 SAY PadR( LibCA(), 9 ) + ": " + h[ "CA" ]
          @ 3, 3 SAY "Nom      : " + h[ "NOM_DEB" ] COLOR "W+/B"
          @ 4, 3 SAY "Adresse  : " + Left( h[ "ADR_DEB" ], 64 )
          @ 5, 3 SAY "           " + h[ "CP_DEB" ] + " " + h[ "VILLE_DEB" ]
@@ -1356,7 +1375,7 @@ STATIC PROCEDURE DetailLarge( h, cMsg )
 
    DispBox( 1, 0, 8, nMil - 1, B_SINGLE + " ", "W+/B" )
    @ 1, 2 SAY " Debiteur " COLOR "W+/B"
-   @ 2, 3 SAY "CA       : " + h[ "CA" ]
+   @ 2, 3 SAY PadR( LibCA(), 9 ) + ": " + h[ "CA" ]
    @ 3, 3 SAY "Nom      : " + Left( h[ "NOM_DEB" ], nL - 11 ) COLOR "W+/B"
    @ 4, 3 SAY "Adresse  : " + Left( h[ "ADR_DEB" ], nL - 11 )
    @ 5, 3 SAY "           " + h[ "CP_DEB" ] + " " + h[ "VILLE_DEB" ]
@@ -1440,7 +1459,7 @@ STATIC FUNCTION ReporteSiren( h )
          /* 2) sinon recherche par le CA (tag d'index du CA s'il existe) : premiere fiche de ce CA sans SIREN */
          IF ! lTrouve
             SELECT DEBMAJ
-            cTag := TagCA( cChCA )
+            cTag := TagChamp( cChCA, Cfg( "SELECTION", "TAG_CA", "" ) )
             IF Empty( cTag )
                DEBMAJ->( dbGoTop() )
             ELSE
@@ -1650,6 +1669,8 @@ STATIC PROCEDURE MiseEnSurveillance()
    LOCAL cAdr, cCP, cVille, lNom, lTrouve
    LOCAL hRes, nTraites := 0, k, xFiltre
    LOCAL aSeries, lValides := .T., cTag := "", lIndex := .F., nSerie := 1
+   LOCAL cChGroupe := Cfg( "PORTEFEUILLE", "CHAMP_GROUPE", "" ), nPosGroupe := 0, nLongGroupe := LongGroupe()
+   LOCAL cChSerie := ChampSerie(), nPosSerie
    /* fiches lues et ecartees (avec le motif), au total et pour la serie en cours */
    LOCAL hCpt := { => }, hCptSerie := { => }
 
@@ -1697,9 +1718,16 @@ STATIC PROCEDURE MiseEnSurveillance()
              iif( Empty( aPosCP ) .AND. Empty( aPosVille ) .AND. ! lNomSeul, ;
                   " - ATTENTION : aucun champ CP ni VILLE, aucune recherche ne sera faite", "" ) )
    ENDIF
-   IF nPosCA == 0 .AND. nPosRela == 0
+   IF ! Empty( cChGroupe )
+      nPosGroupe := DEB->( FieldPos( cChGroupe ) )
+      IF nPosGroupe == 0
+         CsLog( "ATTENTION : champ " + cChGroupe + " ([PORTEFEUILLE] CHAMP_GROUPE) absent de " + cFicDeb + " : groupe par CA / CODERELA" )
+      ENDIF
+   ENDIF
+   IF nPosGroupe == 0 .AND. nPosCA == 0 .AND. nPosRela == 0
       CsLog( "ATTENTION : ni " + cChCA + " ni " + cChRela + " presents : serie par defaut " + cSerieDef )
    ENDIF
+   nPosSerie := DEB->( FieldPos( cChSerie ) )
    IF ! Empty( cFiltre )
       bFiltre := hb_macroBlock( cFiltre )
       CsLog( "Filtre debiteurs : " + cFiltre )
@@ -1709,25 +1737,25 @@ STATIC PROCEDURE MiseEnSurveillance()
    aSeries := ListeSeries( Cfg( "SELECTION", "SERIES", "" ), @lValides )
    IF ! lValides
       CsLog( "ERREUR : series invalides : " + Cfg( "SELECTION", "SERIES", "" ) + ;
-             " (3 lettres ou chiffres par serie, separees par des virgules)" )
+             " (" + hb_ntos( LongSerie() ) + " lettres ou chiffres par serie, separees par des virgules)" )
       DEB->( dbCloseArea() )
       SUIVI->( dbCloseArea() )
       RETURN
    ENDIF
    IF Empty( aSeries )
       CsLog( "Series : toutes (tout le fichier des debiteurs)" )
-   ELSEIF nPosCA == 0
-      CsLog( "ERREUR : champ " + cChCA + " absent de " + cFicDeb + " : selection par series impossible" )
+   ELSEIF nPosSerie == 0
+      CsLog( "ERREUR : champ " + cChSerie + " absent de " + cFicDeb + " : selection par series impossible" )
       DEB->( dbCloseArea() )
       SUIVI->( dbCloseArea() )
       RETURN
    ELSE
-      cTag   := TagCA( cChCA )
+      cTag   := TagChamp( cChSerie, TagSerieCfg() )
       lIndex := ! Empty( cTag )
-      CsLog( "Series : " + ChaineSeries( aSeries ) + ;
+      CsLog( "Series (" + cChSerie + ") : " + ChaineSeries( aSeries ) + ;
              iif( lIndex, "  (lecture par le tag " + cTag + " : " + DEB->( ordKey( cTag ) ) + ")", ;
-                  "  - ATTENTION : " + iif( Empty( Cfg( "SELECTION", "TAG_CA", "" ) ), "pas de tag d'index sur " + cChCA, ;
-                       "tag " + Cfg( "SELECTION", "TAG_CA", "" ) + " introuvable (ou sa cle n'est pas " + cChCA + ")" ) + ;
+                  "  - ATTENTION : " + iif( Empty( TagSerieCfg() ), "pas de tag d'index sur " + cChSerie, ;
+                       "tag " + TagSerieCfg() + " introuvable (ou sa cle n'est pas " + cChSerie + ")" ) + ;
                   ", lecture de tout le fichier" ) )
    ENDIF
 
@@ -1743,7 +1771,7 @@ STATIC PROCEDURE MiseEnSurveillance()
    IF lIndex
       DEB->( ordSetFocus( cTag ) )
       DEB->( dbSeek( aSeries[ 1 ], .T. ) )
-      DebutSerie( aSeries[ 1 ], nPosCA )
+      DebutSerie( aSeries[ 1 ], nPosSerie )
    ELSE
       DEB->( dbGoTop() )
    ENDIF
@@ -1754,12 +1782,12 @@ STATIC PROCEDURE MiseEnSurveillance()
       IF lIndex
          /* fin de la serie courante : on passe a la suivante (dbSeek sur le tag du CA) */
          DO WHILE nSerie <= Len( aSeries ) .AND. ;
-                  ( DEB->( Eof() ) .OR. ! Left( DEB->( FieldGet( nPosCA ) ), Len( aSeries[ nSerie ] ) ) == aSeries[ nSerie ] )
+                  ( DEB->( Eof() ) .OR. ! Left( DEB->( FieldGet( nPosSerie ) ), Len( aSeries[ nSerie ] ) ) == aSeries[ nSerie ] )
             FinSerie( aSeries[ nSerie ], hCptSerie )
             hCptSerie := { => }
             IF ++nSerie <= Len( aSeries )
                DEB->( dbSeek( aSeries[ nSerie ], .T. ) )
-               DebutSerie( aSeries[ nSerie ], nPosCA )
+               DebutSerie( aSeries[ nSerie ], nPosSerie )
             ENDIF
          ENDDO
          IF nSerie > Len( aSeries )
@@ -1768,7 +1796,7 @@ STATIC PROCEDURE MiseEnSurveillance()
       ELSEIF DEB->( Eof() )
          EXIT
       ELSEIF ! Empty( aSeries ) .AND. ;
-             AScan( aSeries, {| c | c == Left( DEB->( FieldGet( nPosCA ) ), Len( c ) ) } ) == 0
+             AScan( aSeries, {| c | c == Left( DEB->( FieldGet( nPosSerie ) ), Len( c ) ) } ) == 0
          /* pas de tag : lecture de tout le fichier, on ne garde que les series demandees */
          DEB->( dbSkip() )
          LOOP
@@ -1804,14 +1832,18 @@ STATIC PROCEDURE MiseEnSurveillance()
       cNom  := PremierChamp( aPosNom )
       xSiren := DEB->( FieldGet( nPosSiren ) )
 
-      /* Serie = 2 premieres lettres de CA, sinon de CODERELA */
+      /* Groupe (portefeuille) : [PORTEFEUILLE] CHAMP_GROUPE (en mode SC : champ DATE -> un portefeuille
+         par mois, AAAA-MM), sinon 2 premieres lettres de CA, sinon de CODERELA */
       DO CASE
+      CASE nPosGroupe > 0
+         cSerie := ValeurGroupe( DEB->( FieldGet( nPosGroupe ) ) )
+         cSerie := Upper( PadR( iif( Empty( cSerie ), cSerieDef, cSerie ), nLongGroupe ) )
       CASE ! Empty( cCA )
-         cSerie := Upper( PadR( cCA, 2 ) )
+         cSerie := Upper( PadR( cCA, nLongGroupe ) )
       CASE ! Empty( cRela )
-         cSerie := Upper( PadR( cRela, 2 ) )
+         cSerie := Upper( PadR( cRela, nLongGroupe ) )
       OTHERWISE
-         cSerie := Upper( PadR( cSerieDef, 2 ) )
+         cSerie := Upper( PadR( cSerieDef, nLongGroupe ) )
       ENDCASE
 
       IF nPosSiren > 0
@@ -1897,7 +1929,7 @@ STATIC PROCEDURE MiseEnSurveillance()
 
       EcritSuivi( hRes )
       Compte( hStat, hRes[ "STATUT" ] )
-      CsLog( PadR( cSerie, 3 ) + PadR( hRes[ "SIREN" ], 9 ) + iif( lNom, "* ", "  " ) + PadR( hRes[ "STATUT" ], 10 ) + " " + ;
+      CsLog( PadR( cSerie, Max( 3, Len( cSerie ) + 1 ) ) + PadR( hRes[ "SIREN" ], 9 ) + iif( lNom, "* ", "  " ) + PadR( hRes[ "STATUT" ], 10 ) + " " + ;
            Left( hb_HGetDef( hRes, "CS_NOM", cNom ), 40 ) + "  -> " + cPortNom + ;
            iif( Empty( hRes[ "MESSAGE" ] ), "", "  (" + hRes[ "MESSAGE" ] + ")" ) )
 
@@ -2988,7 +3020,7 @@ STATIC FUNCTION OuvreSuivi( cFic )
       { "DATE_TRT",   "D",   8, 0 }, ;
       { "HEURE",      "C",   8, 0 }, ;
       { "MODE",       "C",   6, 0 }, ;
-      { "SERIE",      "C",   2, 0 }, ;
+      { "SERIE",      "C",   Max( 2, LongGroupe() ), 0 }, ;
       { "CA",         "C",  20, 0 }, ;
       { "CODERELA",   "C",  20, 0 }, ;
       { "NOM_DEB",    "C",  60, 0 }, ;
@@ -3035,7 +3067,7 @@ STATIC FUNCTION OuvreAlertes( cFic )
       { "SAFENO",     "C",  20, 0 }, ;
       { "CS_NOM",     "C",  80, 0 }, ;
       { "SIREN",      "C",   9, 0 }, ;
-      { "SERIE",      "C",   2, 0 }, ;
+      { "SERIE",      "C",   Max( 2, LongGroupe() ), 0 }, ;
       { "CA",         "C",  20, 0 }, ;
       { "CODERELA",   "C",  20, 0 }, ;
       { "RULECODE",   "C",  10, 0 }, ;
@@ -3064,7 +3096,7 @@ STATIC FUNCTION OuvreOuCree( cFic, aStruct, cAlias, aTags )
       ENDIF
       dbUseArea( .T., "SIXCDX", cFic, cAlias, .T., .F., cCdp )
       /* fichier d'une version precedente : champs manquants -> structure mise a jour */
-      IF AScan( aStruct, {| a | ( cAlias )->( FieldPos( a[ DBS_NAME ] ) ) == 0 } ) > 0
+      IF AScan( aStruct, {| a | ChampAElargir( cAlias, a ) } ) > 0
          ( cAlias )->( dbCloseArea() )
          MetAJourStructure( cFic, aStruct, cCdp )
          dbUseArea( .T., "SIXCDX", cFic, cAlias, .T., .F., cCdp )
@@ -3144,6 +3176,18 @@ STATIC PROCEDURE MetAJourStructure( cFic, aStruct, cCdp )
 
    RETURN
 
+/* .T. si le champ manque, ou si c'est un champ caractere plus court que la structure attendue
+   (ex. SERIE elargie a 7 caracteres pour les portefeuilles par mois) */
+STATIC FUNCTION ChampAElargir( cAlias, aChamp )
+
+   LOCAL nPos := ( cAlias )->( FieldPos( aChamp[ DBS_NAME ] ) )
+
+   IF nPos == 0
+      RETURN .T.
+   ENDIF
+
+   RETURN aChamp[ DBS_TYPE ] == "C" .AND. ( cAlias )->( dbFieldInfo( DBS_LEN, nPos ) ) < aChamp[ DBS_LEN ]
+
 STATIC FUNCTION CdpDbf()
    RETURN Upper( Cfg( "GENERAL", "CODEPAGE_DBF", "FR850" ) )
 
@@ -3152,7 +3196,7 @@ STATIC FUNCTION CdpDbf()
    (corriger le nom / l'adresse, renseigner le SIREN, ou supprimer la ligne du suivi pour relancer). */
 STATIC FUNCTION DejaTraite( cSerie, cSirenOri, lNom )
 
-   LOCAL cCle := PadR( cSerie, 2 ) + PadR( cSirenOri, 20 ), lDeja := .F.
+   LOCAL cCle := PadR( cSerie, Len( SUIVI->SERIE ) ) + PadR( cSirenOri, Len( SUIVI->SIREN_ORI ) ), lDeja := .F.
    LOCAL aFinis := iif( lNom, { "AJOUTE", "DEJA", "INVALIDE", "INTROUVABLE", "A_VERIFIER", "REJETE" }, { "AJOUTE", "DEJA", "INVALIDE" } )
 
    SUIVI->( ordSetFocus( "CLE" ) )
@@ -3209,11 +3253,12 @@ STATIC PROCEDURE EcritSuivi( hRes )
  *  OUTILS
  * ========================================================================== */
 
-STATIC FUNCTION ChargeConfig( cIni )
+STATIC FUNCTION ChargeConfig( cIni, lSC )
 
+   hb_default( @lSC, .F. )
    s_cIniFile := cIni
    IF ! hb_FileExists( cIni )
-      hb_MemoWrit( cIni, IniParDefaut() )
+      hb_MemoWrit( cIni, IniParDefaut( lSC ) )
       OutStd( "Fichier de parametres cree : " + cIni + hb_eol() + ;
               "Completez-le (identifiants Creditsafe, champs) puis relancez." + hb_eol() )
       RETURN .F.
@@ -3310,7 +3355,7 @@ STATIC FUNCTION DemandeArret()
  * ========================================================================== */
 
 /* "ABC,DEF" -> { "ABC", "DEF" } (majuscules, sans doublon, triees). Vide, TOUT ou * -> {} (tout le fichier).
-   lValides passe a .F. si une serie n'a pas exactement 3 lettres ou chiffres. */
+   lValides passe a .F. si une serie n'a pas exactement LongSerie() lettres ou chiffres (3 en 11bis, 4 en SC). */
 STATIC FUNCTION ListeSeries( cListe, lValides )
 
    LOCAL aRes := {}, c, i
@@ -3327,7 +3372,7 @@ STATIC FUNCTION ListeSeries( cListe, lValides )
       IF Empty( c )
          LOOP
       ENDIF
-      IF Len( c ) != 3
+      IF Len( c ) != LongSerie()
          lValides := .F.
       ENDIF
       FOR i := 1 TO Len( c )
@@ -3351,18 +3396,106 @@ STATIC FUNCTION ChaineSeries( aSeries )
 
    RETURN c
 
+/* ==========================================================================
+ *  MODES D'UTILISATION : 11bis (creditsafe.ini, DebSiren.dbf) et SC (SCcreditsafe.ini, Scdeb1.dbf)
+ *  Chaque mode a son fichier de parametres, et donc ses fichiers de suivi, d'alertes, de journal,
+ *  de dernieres series (.etat) et d'arret.
+ * ========================================================================== */
+STATIC FUNCTION EstNomMode( c )
+   RETURN HB_ISSTRING( c ) .AND. ( Upper( AllTrim( c ) ) == "SC" .OR. Upper( AllTrim( c ) ) == "11BIS" )
+
+/* Fichier de parametres d'un mode : SC<programme>.ini pour SC, <programme>.ini sinon (11bis) */
+STATIC FUNCTION IniDuMode( cNomMode )
+
+   IF Upper( ToS( cNomMode ) ) == "SC"
+      RETURN hb_FNameMerge( hb_FNameDir( hb_ProgName() ), "SC" + hb_FNameName( hb_ProgName() ), ".ini" )
+   ENDIF
+
+   RETURN hb_FNameExtSet( hb_ProgName(), ".ini" )
+
+STATIC FUNCTION NomMode()
+   RETURN Cfg( "GENERAL", "NOM_MODE", "11bis" )
+
+/* Champ, longueur et tag des series ; longueur du groupe (portefeuille) */
+STATIC FUNCTION ChampSerie()
+   RETURN Cfg( "SELECTION", "CHAMP_SERIE", Cfg( "CHAMPS", "CA", "CA" ) )
+
+STATIC FUNCTION LongSerie()
+   RETURN Max( 1, Min( 20, Val( Cfg( "SELECTION", "LONGUEUR_SERIE", "3" ) ) ) )
+
+STATIC FUNCTION TagSerieCfg()
+   RETURN Cfg( "SELECTION", "TAG_SERIE", Cfg( "SELECTION", "TAG_CA", "" ) )
+
+STATIC FUNCTION LongGroupe()
+   RETURN Max( 1, Min( 20, Val( Cfg( "PORTEFEUILLE", "LONGUEUR_GROUPE", "2" ) ) ) )
+
+/* Largeur de la colonne de l'identifiant : libelle et valeurs de la liste (7 a 12 caracteres) */
+STATIC FUNCTION LargeurCA( aListe )
+
+   LOCAL n := Max( 7, Len( LibCA() ) )
+
+   AEval( aListe, {| h | n := Max( n, Len( ToS( h[ "CA" ] ) ) ) } )
+
+   RETURN Min( 12, n )
+
+/* Valeur du groupe (portefeuille) : un champ date donne le mois (AAAA-MM), sinon le texte du champ */
+STATIC FUNCTION ValeurGroupe( xVal )
+
+   IF HB_ISDATE( xVal )
+      RETURN iif( Empty( xVal ), "", Left( DToS( xVal ), 4 ) + "-" + SubStr( DToS( xVal ), 5, 2 ) )
+   ENDIF
+
+   RETURN AllTrim( ToS( xVal ) )
+
+/* Libelle de l'identifiant du debiteur dans les ecrans (CA en 11bis, Dossier en SC) */
+STATIC FUNCTION LibCA()
+   RETURN Cfg( "CHAMPS", "LIBELLE_CA", Cfg( "CHAMPS", "CA", "CA" ) )
+
+STATIC FUNCTION TitreFenetre()
+   RETURN "Creditsafe - surveillance des debiteurs - mode " + NomMode()
+
+/* Menu : passe dans l'autre mode (recharge les parametres, le journal et les dernieres series) */
+STATIC PROCEDURE ChangeMode()
+
+   LOCAL cCible := iif( Upper( NomMode() ) == "SC", "11bis", "SC" ), cIni := IniDuMode( cCible ), cAncien := s_cIniFile
+   LOCAL lExiste := hb_FileExists( cIni )
+
+   IF ! Confirme( "Passer en mode " + cCible + " (" + cIni + ") ?" )
+      RETURN
+   ENDIF
+   IF ! ChargeConfig( cIni, cCible == "SC" )
+      Attente( iif( lExiste, "Fichier de parametres illisible : " + cIni, ;
+                    "Fichier de parametres cree : " + cIni + " - completez-le (identifiants Creditsafe) puis changez de mode." ), "OK" )
+      ChargeConfig( cAncien )
+      RETURN
+   ENDIF
+   s_hSession      := NIL
+   s_cMarqueSeries := ""
+   s_lSeriesArg    := .F.
+   AppliqueConfig()
+   IF s_nLog != -1
+      FClose( s_nLog )
+   ENDIF
+   OuvreLog()
+   CsLog( "Mode " + NomMode() + " : parametres " + s_cIniFile, .F. )
+   RepriseEtat()
+   hb_gtInfo( HB_GTI_WINTITLE, TitreFenetre() )
+
+   RETURN
+
 /* Argument de la ligne de commande qui designe des series et pas un fichier .ini :
    sans point ni chemin (la validite des series est controlee ensuite) */
 STATIC FUNCTION EstListeSeries( c )
    RETURN HB_ISSTRING( c ) .AND. ! Empty( c ) .AND. ! "." $ c .AND. ! "\" $ c .AND. ! "/" $ c .AND. ! ":" $ c
 
-/* Tag d'index de l'alias courant dont la cle est le CA (ou UPPER(CA), ou CA+...) :
-   [SELECTION] TAG_CA s'il est renseigne, sinon recherche automatique. "" si aucun. Sans message. */
-STATIC FUNCTION TagCA( cChCA )
+/* Tag d'index de l'alias courant dont la cle est le champ cChCA (ou UPPER(champ), ou champ+...) :
+   cTag s'il est renseigne, sinon recherche automatique. "" si aucun. Sans message. */
+STATIC FUNCTION TagChamp( cChCA, cTag )
 
-   LOCAL cTag := Cfg( "SELECTION", "TAG_CA", "" ), i, cCle
+   LOCAL i, cCle
 
    cChCA := Upper( cChCA )
+   cTag  := ToS( cTag )
    IF ! Empty( cTag )
       RETURN iif( ordNumber( cTag ) > 0 .AND. CleCA( ordKey( cTag ), cChCA ), cTag, "" )
    ENDIF
@@ -3616,35 +3749,43 @@ STATIC PROCEDURE CsLog( cMsg, lEcran )
 
    RETURN
 
-STATIC FUNCTION IniParDefaut()
+/* Fichier de parametres par defaut (cree s'il est absent) : mode 11bis, ou mode SC si lSC */
+STATIC FUNCTION IniParDefaut( lSC )
+
+   hb_default( @lSC, .F. )
 
    RETURN ;
-      "; Parametres de creditsafe.exe" + CRLF + ;
+      "; Parametres de creditsafe.exe - mode " + iif( lSC, "SC", "11bis" ) + CRLF + ;
       "[GENERAL]" + CRLF + ;
+      "NOM_MODE=" + iif( lSC, "SC", "11bis" ) + CRLF + ;
       "DOSSIER=\source\creditsafe" + CRLF + ;
-      "FICHIER_DEBITEURS=DebSiren.dbf" + CRLF + ;
-      "FICHIER_SUIVI=CsSuivi.dbf" + CRLF + ;
-      "FICHIER_ALERTES=CsAlertes.dbf" + CRLF + ;
-      "FICHIER_LOG=creditsafe.log" + CRLF + ;
-      "FICHIER_ARRET=creditsafe.stop" + CRLF + ;
+      "FICHIER_DEBITEURS=" + iif( lSC, "Scdeb1.dbf", "DebSiren.dbf" ) + CRLF + ;
+      "FICHIER_SUIVI=" + iif( lSC, "SCSuivi.dbf", "CsSuivi.dbf" ) + CRLF + ;
+      "FICHIER_ALERTES=" + iif( lSC, "SCAlertes.dbf", "CsAlertes.dbf" ) + CRLF + ;
+      "FICHIER_LOG=" + iif( lSC, "SCcreditsafe.log", "creditsafe.log" ) + CRLF + ;
+      "FICHIER_ARRET=" + iif( lSC, "SCcreditsafe.stop", "creditsafe.stop" ) + CRLF + ;
       "CODEPAGE=FRWIN" + CRLF + ;
       "CODEPAGE_DBF=FR850" + CRLF + ;
       "SIMULATION=1" + CRLF + ;
       "MAX_DEBITEURS=0" + CRLF + CRLF + ;
       "[CHAMPS]" + CRLF + ;
       "SIREN=SIREN" + CRLF + ;
-      "CA=CA" + CRLF + ;
+      "CA=" + iif( lSC, "NUMERODOSS", "CA" ) + CRLF + ;
+      "LIBELLE_CA=" + iif( lSC, "Dossier", "CA" ) + CRLF + ;
       "CODERELA=CODERELA" + CRLF + ;
-      "NOM=NOM" + CRLF + ;
-      "ADRESSE=ADRESSE" + CRLF + ;
+      "NOM=RS|NOM" + CRLF + ;
+      "ADRESSE=ADR1+ADR2" + CRLF + ;
       "CP=CP" + CRLF + ;
       "VILLE=VILLE" + CRLF + ;
       "LIMITE=" + CRLF + ;
-      "FILTRE=" + CRLF + ;
+      "FILTRE=" + iif( lSC, "SD>0", 'AllTrim(TYPDEB)=="PROF"' ) + CRLF + ;
       "CONTROLE_LUHN=1" + CRLF + CRLF + ;
       "[SELECTION]" + CRLF + ;
       "SERIES=" + CRLF + ;
-      "TAG_CA=CA" + CRLF + CRLF + ;
+      "CHAMP_SERIE=" + iif( lSC, "CODERELA", "CA" ) + CRLF + ;
+      "LONGUEUR_SERIE=" + iif( lSC, "4", "3" ) + CRLF + ;
+      "TAG_SERIE=" + iif( lSC, "CODERELA", "CA" ) + CRLF + ;
+      "TAG_CA=" + iif( lSC, "", "CA" ) + CRLF + CRLF + ;
       "[RECHERCHE]" + CRLF + ;
       "PAR_NOM=1" + CRLF + ;
       "NOM_SEUL=0" + CRLF + ;
@@ -3661,8 +3802,10 @@ STATIC FUNCTION IniParDefaut()
       "PAUSE_MS=250" + CRLF + ;
       "TIMEOUT_S=60" + CRLF + CRLF + ;
       "[PORTEFEUILLE]" + CRLF + ;
-      "PREFIXE_NOM=DEBITEURS-" + CRLF + ;
-      "SERIE_PAR_DEFAUT=ZZ" + CRLF + ;
+      "PREFIXE_NOM=" + iif( lSC, "SC-DEBITEURS-", "DEBITEURS-" ) + CRLF + ;
+      "CHAMP_GROUPE=" + iif( lSC, "DATE", "" ) + CRLF + ;
+      "LONGUEUR_GROUPE=" + iif( lSC, "7", "2" ) + CRLF + ;
+      "SERIE_PAR_DEFAUT=" + iif( lSC, "0000-00", "ZZ" ) + CRLF + ;
       "LIMITE_PERSONNELLE=" + CRLF + ;
       "EMAILS=" + CRLF + ;
       "PORTEFEUILLE_MODELE_REGLES=" + CRLF + ;
@@ -3696,7 +3839,7 @@ STATIC PROCEDURE OuvreFenetre()
    hb_gtInfo( HB_GTI_FONTSIZE, nHaut )
    hb_gtInfo( HB_GTI_FONTWIDTH, nHaut / 2 )
    SetMode( 43, 132 )
-   hb_gtInfo( HB_GTI_WINTITLE, "Creditsafe - surveillance des debiteurs" )
+   hb_gtInfo( HB_GTI_WINTITLE, TitreFenetre() )
    hb_gtInfo( HB_GTI_RESIZABLE, .T. )      /* agrandir la fenetre agrandit les caracteres */
    hb_gtInfo( HB_GTI_CLOSEMODE, 1 )        /* la croix envoie HB_K_CLOSE : arret propre */
    /* double-clic sur l'exe : la console vide ouverte par Windows est fermee */
