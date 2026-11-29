@@ -37,7 +37,7 @@ le programme ouvre le menu et attend qu'on appuie sur une touche.
 | 4 | Récupérer les alertes (comme `creditsafe ALERTES`) |
 | 5 | Bilan du fichier de suivi : nombre de débiteurs par statut (dernier traitement de chacun), en réel et en simulation |
 | 6 | **Débiteurs à vérifier** : liste (TBrowse) des `A_VERIFIER` au dernier traitement de chaque débiteur : CA, débiteur, CP, ville, société proposée, sa ville, SIREN, note (en jaune si faible ; lignes de simulation en cyan). Molette, flèches, PgUp/PgDn. Colonne **Confiance** : note et barre colorée (vert = forte, au moins `SCORE_AUTO` ; jaune = moyenne, de `SCORE_AUTO` − 15 à `SCORE_AUTO` − 1 ; rouge = faible). Clic sur une ligne : détail, débiteur et société proposée côte à côte, **jauge de confiance** (niveau en clair et repère du seuil de surveillance automatique), avec la 2ᵉ société trouvée. Boutons **< Précédent** / **Suivant >** (ou flèches, PgUp/PgDn), **Reporter le SIREN**, **Rejeter** (voir plus bas) et **Copier le SIREN**. Après un report ou un rejet depuis le détail, le débiteur suivant s'affiche |
-| 7 | **Sociétés sous surveillance** : sociétés des portefeuilles `DEBITEURS-...` lues chez Creditsafe, complétées par le suivi (CA, débiteur, ville, date d'ajout). Si Creditsafe est injoignable, liste du suivi (ajouts en mode réel), avec un avertissement. Bouton **Copier le SIREN** |
+| 7 | **Sociétés sous surveillance** : sociétés des portefeuilles `DEB-...` lues chez Creditsafe, complétées par le suivi (CA, débiteur, ville, date d'ajout). Si Creditsafe est injoignable, liste du suivi (ajouts en mode réel), avec un avertissement. Bouton **Copier le SIREN** |
 | 8 | Passer en mode réel ou en simulation, **pour la session seulement** (confirmation pour passer en réel) |
 | 9 | Nombre maximum de débiteurs à traiter, **pour la session seulement** |
 | P | Modifier les paramètres dans le Bloc-notes, puis les recharger |
@@ -110,7 +110,7 @@ fichiers de suivi, d'alertes, de journal, de dernières séries (`.etat`) et d'a
 | Identifiant du débiteur | `CA` | `NUMERODOSS` (affiché « Dossier ») |
 | Séries | 3 premiers caractères de `CA`, tag `CA` | 4 premiers caractères de `CODERELA`, tag `CODERELA` |
 | Filtre | `AllTrim(TYPDEB)=="PROF"` | `SD>0` (montant dû) |
-| Portefeuilles | `DEBITEURS-` + 2 premières lettres du CA | `SC-DEBITEURS-` + **mois du champ `DATE`** (ex. `SC-DEBITEURS-2026-11`, `0000-00` sans date) |
+| Portefeuilles | `DEB-` + 2 premières lettres du CA | `SC-DEB-` + **mois du champ `DATE`** (ex. `SC-DEB-2026-11`, `0000-00` sans date) |
 | Suivi / alertes | `CsSuivi.dbf` / `CsAlertes.dbf` | `SCSuivi.dbf` / `SCAlertes.dbf` |
 | Journal | `creditsafe.log` | `SCcreditsafe.log` |
 
@@ -171,7 +171,7 @@ TAG_CA=CA
 2. Pour chaque débiteur de `DebSiren.dbf` qui a un SIREN ou un SIRET (ou, sans SIREN, un nom et un code postal
    ou une ville : voir plus bas) :
    * **série** = 2 premières lettres de `CA`, sinon de `CODERELA`, sinon `SERIE_PAR_DEFAUT` ;
-   * **portefeuille** = `PREFIXE_NOM` + série (ex. `DEBITEURS-AB`), créé s'il n'existe pas
+   * **portefeuille** = `PREFIXE_NOM` + série (ex. `DEB-AB`), créé s'il n'existe pas
      (`POST /monitoring/portfolios`), avec facultativement les e-mails d'alerte et la copie des règles
      d'un portefeuille modèle ;
    * contrôle du SIREN (le SIRET est ramené à 9 chiffres, puis clé de Luhn) ;
@@ -268,7 +268,7 @@ Trois possibilités, à combiner si besoin :
    les alertes à ces adresses. On peut aussi le régler pour chaque portefeuille sur le site Creditsafe.
 2. **Sur le site Creditsafe**, rubrique *Monitoring / Surveillance* : il y a un portefeuille par série.
 3. **Par l'API, automatiquement** : `creditsafe ALERTES` (à planifier chaque nuit avec le Planificateur de tâches Windows).
-   * Pour chaque portefeuille `DEBITEURS-xx` :
+   * Pour chaque portefeuille `DEB-xx` :
      `GET /monitoring/portfolios/{id}/notificationEvents?startDate=…&endDate=…&isProcessed=false&page=…&pageSize=100`
    * Les alertes sont écrites dans **`CsAlertes.dbf`** : NOTIF_ID, date, société, règle (RULECODE, LIBELLE),
      ancienne et nouvelle valeur, rattachées au **SIREN, à la série, au CA et au CODERELA** grâce à `CsSuivi.dbf`.
