@@ -76,13 +76,16 @@ Le programme utilise `MSXML2.ServerXMLHTTP.6.0` via `hbwin` : rien d'autre à in
 
 ## Emplacement des fichiers
 
-`creditsafe.exe` est installé dans le même dossier que les fichiers de débiteurs. Les fichiers du programme sont
-rangés à part, dans le sous-dossier `Creditsafe`, créé automatiquement :
+`creditsafe.exe` est installé dans `C:\Deparcom`, avec les fichiers du mode SC. Les fichiers du mode 11bis sont
+dans `C:\Dbase`. Les fichiers du programme (des deux modes) sont rangés à part, dans le sous-dossier
+`C:\Deparcom\Creditsafe`, créé automatiquement :
 
 ```
+C:\Dbase\
+   DebSiren.dbf                                  données du mode 11bis, seulement lues
 C:\Deparcom\
    creditsafe.exe
-   DebSiren.dbf, Scdeb1.dbf, SCDEB2.DBF          fichiers de données, seulement lus
+   Scdeb1.dbf, SCDEB2.DBF                        données du mode SC, seulement lues
    Creditsafe\
       creditsafe.ini, SCcreditsafe.ini           paramètres
       CsSuivi.dbf, SCSuivi.dbf (+ .cdx)          suivi des mises en surveillance
@@ -92,15 +95,16 @@ C:\Deparcom\
       creditsafe.stop, SCcreditsafe.stop         fichiers d'arrêt (créés à la demande)
 ```
 
-* Les fichiers de données sont cherchés dans le **dossier du programme**, quel que soit le dossier courant : une tâche
-  planifiée fonctionne même si son champ « Commencer dans » est vide.
+* Les fichiers de données sont cherchés dans `[GENERAL] DOSSIER_DONNEES` (`C:\Dbase` dans `creditsafe.ini`, mode
+  11bis), sinon dans le **dossier du programme** (`C:\Deparcom`, mode SC), quel que soit le dossier courant : une
+  tâche planifiée fonctionne même si son champ « Commencer dans » est vide.
 * Les fichiers du programme sont dans le **dossier du `.ini`** (`C:\Deparcom\Creditsafe`).
 * Un nom avec un chemin complet est utilisé tel quel. Pour changer les emplacements sans recompiler :
   `[GENERAL] DOSSIER_DONNEES` et `DOSSIER_TRAVAIL` (un chemin relatif part du dossier du programme).
 * L'ancien paramètre `DOSSIER` n'est plus utilisé : un avertissement l'indique dans le journal.
 
 **Passage à cette version** : au premier lancement, les fichiers restés à l'ancienne place (à côté du programme,
-dans l'ancien `DOSSIER` ou dans le dossier courant) sont **déplacés automatiquement** dans `Creditsafe\` : `.ini`,
+dans le dossier des données, dans l'ancien `DOSSIER` ou dans le dossier courant) sont **déplacés automatiquement** dans `Creditsafe\` : `.ini`,
 suivi, alertes (avec leurs index et les anciennes versions `_av`), journal et `.etat`. Chaque déplacement est
 écrit dans le journal, donc l'historique et la position de reprise sont conservés. Si un fichier est ouvert par
 un autre programme, le traitement s'arrête avec un message : fermez-le et relancez. Si un fichier existe déjà

@@ -3948,8 +3948,8 @@ STATIC FUNCTION Cfg( cSection, cCle, cDefaut )
 
 /* ==========================================================================
  *  EMPLACEMENT DES FICHIERS
- *  - fichiers de donnees (debiteurs, etats) : dossier du programme (ex. C:\Deparcom),
- *    ou [GENERAL] DOSSIER_DONNEES ;
+ *  - fichiers de donnees (debiteurs, etats) : [GENERAL] DOSSIER_DONNEES (mode 11bis : C:\Dbase),
+ *    sinon dossier du programme (mode SC : C:\Deparcom) ;
  *  - fichiers du programme (parametres, suivi, alertes, journal, .etat, .stop) : sous-dossier
  *    Creditsafe du dossier du programme (ex. C:\Deparcom\Creditsafe), cree automatiquement,
  *    ou [GENERAL] DOSSIER_TRAVAIL ;
@@ -4052,7 +4052,7 @@ STATIC FUNCTION MigreFichiersTravail( cErr )
       ENDIF
       AAdd( aMsg, "Dossier cree : " + DossierTravail() )
    ENDIF
-   FOR EACH cD IN { DossierProgramme(), Cfg( "GENERAL", "DOSSIER", "" ), hb_cwd() }
+   FOR EACH cD IN { DossierProgramme(), DossierDonnees(), Cfg( "GENERAL", "DOSSIER", "" ), hb_cwd() }
       IF ! Empty( cD ) .AND. ! CheminAbsolu( hb_DirSepAdd( cD ) ) == CheminAbsolu( hb_DirSepAdd( iif( Empty( DossierTravail() ), hb_cwd(), DossierTravail() ) ) ) .AND. ;
          AScan( aDossiers, {| x | CheminAbsolu( hb_DirSepAdd( x ) ) == CheminAbsolu( hb_DirSepAdd( cD ) ) } ) == 0
          AAdd( aDossiers, cD )
@@ -4624,7 +4624,7 @@ STATIC FUNCTION IniParDefaut( lSC )
       "; Parametres de creditsafe.exe - mode " + iif( lSC, "SC", "11bis" ) + CRLF + ;
       "[GENERAL]" + CRLF + ;
       "NOM_MODE=" + iif( lSC, "SC", "11bis" ) + CRLF + ;
-      "DOSSIER_DONNEES=" + CRLF + ;
+      "DOSSIER_DONNEES=" + iif( lSC, "", "C:\Dbase" ) + CRLF + ;
       "DOSSIER_TRAVAIL=" + CRLF + ;
       "FICHIER_DEBITEURS=" + iif( lSC, "Scdeb1.dbf", "DebSiren.dbf" ) + CRLF + ;
       "FICHIER_SUIVI=" + iif( lSC, "SCSuivi.dbf", "CsSuivi.dbf" ) + CRLF + ;
