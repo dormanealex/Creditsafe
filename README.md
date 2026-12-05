@@ -71,9 +71,44 @@ hbmk2 creditsafe.hbp
 
 Le programme utilise `MSXML2.ServerXMLHTTP.6.0` via `hbwin` : rien d'autre à installer.
 
+**Installation** : copier `creditsafe.exe` dans `C:\Deparcom`, et les deux `.ini` (avec vos identifiants) dans
+`C:\Deparcom\Creditsafe`. Sans `.ini`, le programme en crée un par défaut à cet endroit et s'arrête.
+
+## Emplacement des fichiers
+
+`creditsafe.exe` est installé dans le même dossier que les fichiers de débiteurs. Les fichiers du programme sont
+rangés à part, dans le sous-dossier `Creditsafe`, créé automatiquement :
+
+```
+C:\Deparcom\
+   creditsafe.exe
+   DebSiren.dbf, Scdeb1.dbf, SCDEB2.DBF          fichiers de données, seulement lus
+   Creditsafe\
+      creditsafe.ini, SCcreditsafe.ini           paramètres
+      CsSuivi.dbf, SCSuivi.dbf (+ .cdx)          suivi des mises en surveillance
+      CsAlertes.dbf, SCAlertes.dbf (+ .cdx)      alertes
+      creditsafe.log, SCcreditsafe.log           journaux
+      creditsafe.etat, SCcreditsafe.etat         dernières séries, reprise du retrait
+      creditsafe.stop, SCcreditsafe.stop         fichiers d'arrêt (créés à la demande)
+```
+
+* Les fichiers de données sont cherchés dans le **dossier du programme**, quel que soit le dossier courant : une tâche
+  planifiée fonctionne même si son champ « Commencer dans » est vide.
+* Les fichiers du programme sont dans le **dossier du `.ini`** (`C:\Deparcom\Creditsafe`).
+* Un nom avec un chemin complet est utilisé tel quel. Pour changer les emplacements sans recompiler :
+  `[GENERAL] DOSSIER_DONNEES` et `DOSSIER_TRAVAIL` (un chemin relatif part du dossier du programme).
+* L'ancien paramètre `DOSSIER` n'est plus utilisé : un avertissement l'indique dans le journal.
+
+**Passage à cette version** : au premier lancement, les fichiers restés à l'ancienne place (à côté du programme,
+dans l'ancien `DOSSIER` ou dans le dossier courant) sont **déplacés automatiquement** dans `Creditsafe\` : `.ini`,
+suivi, alertes (avec leurs index et les anciennes versions `_av`), journal et `.etat`. Chaque déplacement est
+écrit dans le journal, donc l'historique et la position de reprise sont conservés. Si un fichier est ouvert par
+un autre programme, le traitement s'arrête avec un message : fermez-le et relancez. Si un fichier existe déjà
+aux deux places, celui de `Creditsafe\` est gardé et l'autre est signalé.
+
 ## Paramétrage : `creditsafe.ini`
 
-Tout est modifiable sans recompiler : le dossier (`\source\creditsafe`), le fichier débiteurs (`DebSiren.dbf`),
+Tout est modifiable sans recompiler : les dossiers (voir plus haut), le fichier débiteurs (`DebSiren.dbf`),
 les noms des champs (SIREN, CA, CODERELA, NOM, ADRESSE, CP, VILLE), un filtre facultatif, l'environnement (SANDBOX/LIVE), le préfixe
 des portefeuilles, etc. Les identifiants peuvent être mis dans les variables d'environnement
 `CREDITSAFE_USER` / `CREDITSAFE_PASSWORD` plutôt que dans le fichier.
@@ -165,7 +200,7 @@ TAG_CA=CA
 * Le suivi, la liste des débiteurs à vérifier et le bilan portent toujours sur tout le suivi.
 * Dans le menu, le choix **2. Séries à traiter** modifie les séries pour la session.
 * **Dernières séries traitées** : à chaque mise en surveillance lancée depuis le menu, les séries sont enregistrées
-  dans `creditsafe.etat` (à côté du `.ini`, non versionné). Le menu les reprend à l'ouverture suivante
+  dans `creditsafe.etat` (dans `Creditsafe\`, à côté du `.ini`, non versionné). Le menu les reprend à l'ouverture suivante
   (« [derniere serie traitee le …] » dans l'en-tête). Les séries passées en argument restent prioritaires.
   Les lancements en ligne de commande (tâches planifiées) n'utilisent pas ce fichier et ne le modifient pas :
   sans argument, ils prennent les séries du `.ini`.
@@ -222,7 +257,7 @@ Fonctionnement :
 
 1. **Lecture incrémentale** : seules les fiches de `SCDEB2` dont `UPDATED_AT` (`AAAAMMJJ_HHMMSS`) est postérieur ou
    égal à la position enregistrée sont lues. La position est gardée dans `SCcreditsafe.etat`, section `[RETRAIT]`
-   (`DERNIERE_MAJ`). Avec un tag d'index sur `UPDATED_AT` (`TAG_MAJ`, ou trouvé automatiquement), la lecture part
+   (`DERNIERE_MAJ`), dans `C:\Deparcom\Creditsafe`. Avec un tag d'index sur `UPDATED_AT` (`TAG_MAJ`, ou trouvé automatiquement), la lecture part
    directement de cette position ; sinon le fichier est parcouru.
 2. Les surveillances viennent du **suivi** (`SCSuivi.dbf`) : dernière ligne `AJOUTE` / `DEJA` en mode réel de chaque
    dossier, avec l'identifiant du portefeuille et de la société chez Creditsafe.
@@ -244,7 +279,7 @@ Paramètres (`SCcreditsafe.ini`, section `[RETRAIT]`) :
 
 | Clé | Valeur | Rôle |
 |---|---|---|
-| `FICHIER_ETATS` | `C:\Deparcom\SCDEB2.DBF` | fichier des états (vide = fonction désactivée, cas du mode 11bis) |
+| `FICHIER_ETATS` | `SCDEB2.DBF` (dossier du programme) | fichier des états (vide = fonction désactivée, cas du mode 11bis) |
 | `CHAMP_CLE` | `NUMERODOSS` | champ de liaison avec l'identifiant du débiteur (`[CHAMPS] CA`) |
 | `CHAMP_ETAT` | `ETAT` | champ de l'état |
 | `VALEURS` | `S,Y,Z` | états qui rendent la surveillance inutile |
@@ -259,7 +294,7 @@ Paramètres (`SCcreditsafe.ini`, section `[RETRAIT]`) :
 * **touche Échap** dans la fenêtre du programme ;
 * ou **création du fichier d'arrêt** `creditsafe.stop` dans le dossier des fichiers (`[GENERAL] FICHIER_ARRET`).
   C'est le moyen à utiliser quand le programme tourne en tâche planifiée, sans fenêtre. Par exemple :
-  `type nul > \source\creditsafe\creditsafe.stop`.
+  `type nul > C:\Deparcom\Creditsafe\creditsafe.stop`.
 
 Le débiteur en cours (ou la page d'alertes en cours) est terminé. Le programme s'arrête ensuite normalement :
 fichiers fermés, bilan écrit dans le log, fichier d'arrêt supprimé. Un fichier d'arrêt resté d'une fois précédente

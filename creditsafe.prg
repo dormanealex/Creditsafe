@@ -43,6 +43,7 @@ REQUEST SIXCDX
 
 STATIC s_hIni      := NIL
 STATIC s_cIniFile  := ""
+STATIC s_lAvertiDossier := .F.
 STATIC s_cBaseUrl  := ""
 STATIC s_cToken    := ""
 STATIC s_nLog      := -1
@@ -60,6 +61,7 @@ STATIC s_lToutRelire := .F.    /* RETIRER : relire tout le fichier des etats (ar
 PROCEDURE Main( cMode, cArg2, cArg3, cArg4 )
 
    LOCAL cIni, cSeries := NIL, lValides := .T., cNomMode := "", aArgs := {}, c
+   LOCAL cMsgIni := "", cErr := "", aMsg
 
    /* sans argument : menu. Les taches planifiees doivent indiquer le mode (SURVEIL, ALERTES) */
    hb_default( @cMode, "MENU" )
@@ -88,7 +90,14 @@ PROCEDURE Main( cMode, cArg2, cArg3, cArg4 )
          cSeries := aArgs[ 2 ]
       ENDIF
    ENDIF
-   hb_default( @cIni, IniDuMode( cNomMode ) )
+   IF cIni == NIL
+      cIni := IniDuMode( cNomMode )
+      cMsgIni := MigreIni( cIni, @cErr )
+      IF ! Empty( cErr )
+         OutStd( "ERREUR : " + cErr + hb_eol() )
+         RETURN
+      ENDIF
+   ENDIF
 
    SET DATE FRENCH
    SET CENTURY ON
@@ -101,7 +110,24 @@ PROCEDURE Main( cMode, cArg2, cArg3, cArg4 )
       RETURN
    ENDIF
    AppliqueConfig()
+   aMsg := MigreFichiersTravail( @cErr )
    OuvreLog()
+   IF ! Empty( cMsgIni )
+      CsLog( cMsgIni )
+   ENDIF
+   AEval( aMsg, {| m | CsLog( m ) } )
+   IF ! Empty( cErr )
+      CsLog( "ERREUR : " + cErr )
+      IF s_nLog != -1
+         FClose( s_nLog )
+      ENDIF
+      RETURN
+   ENDIF
+   IF ! Empty( Cfg( "GENERAL", "DOSSIER", "" ) ) .AND. ! s_lAvertiDossier
+      s_lAvertiDossier := .T.
+      CsLog( "ATTENTION : [GENERAL] DOSSIER n'est plus utilise. Donnees : " + DossierDonnees() + ;
+             " (DOSSIER_DONNEES) ; fichiers du programme : " + DossierTravail() + " (DOSSIER_TRAVAIL)" )
+   ENDIF
    IF cSeries != NIL
       /* series de la ligne de commande : remplacent celles du .ini pour cette execution */
       ListeSeries( cSeries, @lValides )
@@ -251,7 +277,7 @@ STATIC PROCEDURE MenuPrincipal()
       CASE nChoix == 12
          ModifieParametres()
       CASE nChoix == 13
-         OuvreBlocNotes( CheminFichier( Cfg( "GENERAL", "FICHIER_LOG", "creditsafe.log" ) ) )
+         OuvreBlocNotes( CheminTravail( Cfg( "GENERAL", "FICHIER_LOG", "creditsafe.log" ) ) )
       ENDCASE
    ENDDO
    SetColor( "W/N" )
@@ -401,7 +427,7 @@ STATIC PROCEDURE EnteteMenu()
    @ 1, MaxCol() - 14 SAY PadC( "MODE " + Upper( NomMode() ), 13 ) COLOR "N/BG"
    @ 2, 2 SAY Replicate( "-", MaxCol() - 3 )
    @ 3, 2 SAY "Parametres    : " + Left( s_cIniFile, 60 )
-   @ 4, 2 SAY "Debiteurs     : " + Left( CheminFichier( Cfg( "GENERAL", "FICHIER_DEBITEURS", "DebSiren.dbf" ) ), 60 )
+   @ 4, 2 SAY "Debiteurs     : " + Left( CheminDonnees( Cfg( "GENERAL", "FICHIER_DEBITEURS", "DebSiren.dbf" ) ), 60 )
    @ 5, 2 SAY "Environnement : " + Upper( Cfg( "API", "ENVIRONNEMENT", "SANDBOX" ) ) + "  (" + s_cBaseUrl + ")"
    @ 6, 2 SAY "Mode          : " + iif( s_lSimul, "SIMULATION (rien n'est cree chez Creditsafe)", "REEL (les societes sont ajoutees)" ) + ;
               MarqueSession( "GENERAL", "SIMULATION" )
@@ -430,7 +456,7 @@ STATIC FUNCTION MarqueSession( cSection, cCle )
  *  n'en tiennent pas compte et ne les modifient pas.
  * ========================================================================== */
 STATIC FUNCTION FichierEtat()
-   RETURN hb_FNameExtSet( s_cIniFile, ".etat" )
+   RETURN CheminTravail( hb_FNameName( s_cIniFile ) + ".etat" )
 
 STATIC PROCEDURE SauveEtat( cSeries )
 
@@ -958,7 +984,7 @@ STATIC FUNCTION NoteAV( h )
 /* Ouvre le fichier des etats (alias ETATS). Renvoie .F. s'il est absent ou illisible. */
 STATIC FUNCTION OuvreEtats()
 
-   LOCAL cFic := CheminFichier( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) ), lOk := .T.
+   LOCAL cFic := CheminDonnees( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) ), lOk := .T.
 
    IF Empty( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) ) .OR. ! hb_FileExists( cFic )
       RETURN .F.
@@ -1016,7 +1042,7 @@ STATIC FUNCTION CalculeRetraits( lTout, cDepart, cMaxLu, nLus, nCand, cErr )
 
    LOCAL aVal := ValeursRetrait(), cChMaj := Cfg( "RETRAIT", "CHAMP_MAJ", "UPDATED_AT" )
    LOCAL nPosCle, nPosEtat, nPosMaj, cTag := "", hCand := { => }, cMaj, cEtat, cCle
-   LOCAL cFicSuivi := CheminFichier( Cfg( "GENERAL", "FICHIER_SUIVI", "CsSuivi.dbf" ) ), lOk := .T.
+   LOCAL cFicSuivi := CheminTravail( Cfg( "GENERAL", "FICHIER_SUIVI", "CsSuivi.dbf" ) ), lOk := .T.
    LOCAL hActif := { => }, hParSoc := { => }, aRes := {}, k, h, cSoc, c
    LOCAL hExclus, hDeb, hCleDe := { => }, hParCle := { => }, hVu := { => }, aLignes
 
@@ -1031,7 +1057,7 @@ STATIC FUNCTION CalculeRetraits( lTout, cDepart, cMaxLu, nLus, nCand, cErr )
       RETURN {}
    ENDIF
    IF ! OuvreEtats()
-      cErr := "fichier des etats introuvable ou illisible : " + CheminFichier( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) )
+      cErr := "fichier des etats introuvable ou illisible : " + CheminDonnees( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) )
       RETURN {}
    ENDIF
    nPosCle  := ETATS->( FieldPos( Cfg( "RETRAIT", "CHAMP_CLE", "NUMERODOSS" ) ) )
@@ -1124,7 +1150,7 @@ STATIC FUNCTION CalculeRetraits( lTout, cDepart, cMaxLu, nLus, nCand, cErr )
          en S avant la derniere fois n'est plus dans hCand mais ne garde plus la societe. */
    hExclus := DossiersExclus()
    IF hExclus == NIL
-      cErr := "fichier des etats illisible : " + CheminFichier( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) )
+      cErr := "fichier des etats illisible : " + CheminDonnees( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) )
       RETURN {}
    ENDIF
    hDeb := DossiersDebiteurs( hExclus, hCand, @hCleDe, @cErr )
@@ -1207,7 +1233,7 @@ STATIC FUNCTION CleSuivi( h )
    (filtre respecte, etat hors S / Y / Z). hCleDe recoit le groupe|SIREN des dossiers de hCand. */
 STATIC FUNCTION DossiersDebiteurs( hExclus, hCand, hCleDe, cErr )
 
-   LOCAL cFicDeb   := CheminFichier( Cfg( "GENERAL", "FICHIER_DEBITEURS", "DebSiren.dbf" ) )
+   LOCAL cFicDeb   := CheminDonnees( Cfg( "GENERAL", "FICHIER_DEBITEURS", "DebSiren.dbf" ) )
    LOCAL cFiltre   := Cfg( "CHAMPS", "FILTRE", "" ), bFiltre, xFiltre
    LOCAL cSerieDef := Cfg( "PORTEFEUILLE", "SERIE_PAR_DEFAUT", "ZZ" ), nLongGroupe := LongGroupe()
    LOCAL cChGroupe := Cfg( "PORTEFEUILLE", "CHAMP_GROUPE", "" )
@@ -1714,7 +1740,7 @@ STATIC FUNCTION SocietesPortefeuille( cId, lOk )
 /* Suivi : derniere ligne AJOUTE / DEJA (mode REEL) de chaque societe, indexee par l'identifiant Creditsafe */
 STATIC FUNCTION SuiviSurveilles()
 
-   LOCAL cFic := CheminFichier( Cfg( "GENERAL", "FICHIER_SUIVI", "CsSuivi.dbf" ) ), hRes := { => }, lOk := .T., cId
+   LOCAL cFic := CheminTravail( Cfg( "GENERAL", "FICHIER_SUIVI", "CsSuivi.dbf" ) ), hRes := { => }, lOk := .T., cId
 
    IF ! hb_FileExists( cFic )
       RETURN hRes
@@ -1789,7 +1815,7 @@ STATIC FUNCTION NavigateurSurveillance( aListe, nPos )
 /* Lit le suivi : derniere ligne de chaque debiteur (par mode) dont le statut est A_VERIFIER */
 STATIC FUNCTION LitAVerifier( cMsg )
 
-   LOCAL cFic := CheminFichier( Cfg( "GENERAL", "FICHIER_SUIVI", "CsSuivi.dbf" ) )
+   LOCAL cFic := CheminTravail( Cfg( "GENERAL", "FICHIER_SUIVI", "CsSuivi.dbf" ) )
    LOCAL hDernier := { => }, aListe := {}, lOk := .T., h, k
 
    cMsg := ""
@@ -2039,7 +2065,7 @@ STATIC PROCEDURE DetailLarge( h, cMsg )
    Renvoie .T. si le SIREN a ete ecrit. */
 STATIC FUNCTION ReporteSiren( h )
 
-   LOCAL cFic   := CheminFichier( Cfg( "GENERAL", "FICHIER_DEBITEURS", "DebSiren.dbf" ) )
+   LOCAL cFic   := CheminDonnees( Cfg( "GENERAL", "FICHIER_DEBITEURS", "DebSiren.dbf" ) )
    LOCAL cChS   := Cfg( "CHAMPS", "SIREN", "SIREN" ), cChCA := Cfg( "CHAMPS", "CA", "CA" )
    LOCAL cSiren := h[ "SIREN" ], nRec := iif( HB_ISNUMERIC( h[ "DEB_RECNO" ] ), h[ "DEB_RECNO" ], 0 )
    LOCAL lOuvert := .F., lOk := .F., nPosS, nPosCA, lTrouve := .F., xVal, cErreur := "", nAutre := 0, cTag
@@ -2156,7 +2182,7 @@ STATIC FUNCTION RejetteProposition( h )
 /* Ligne de suivi (REPORTE, REJETE) avec la meme cle et le meme mode que la ligne A_VERIFIER */
 STATIC FUNCTION NoteSuiviAV( h, cStatut, cMessage )
 
-   LOCAL cFic := CheminFichier( Cfg( "GENERAL", "FICHIER_SUIVI", "CsSuivi.dbf" ) ), k, nPos
+   LOCAL cFic := CheminTravail( Cfg( "GENERAL", "FICHIER_SUIVI", "CsSuivi.dbf" ) ), k, nPos
 
    IF ! OuvreSuivi( cFic )
       RETURN .F.
@@ -2195,7 +2221,7 @@ STATIC PROCEDURE CopieSiren( h )
 /* Situation des debiteurs d'apres le fichier de suivi : dernier statut de chaque debiteur, par mode */
 STATIC PROCEDURE BilanSuivi()
 
-   LOCAL cFic := CheminFichier( Cfg( "GENERAL", "FICHIER_SUIVI", "CsSuivi.dbf" ) )
+   LOCAL cFic := CheminTravail( Cfg( "GENERAL", "FICHIER_SUIVI", "CsSuivi.dbf" ) )
    LOCAL hDernier := { => }, hNb := { => }, aStatuts := {}, cCle, cStatut, nLigne, lOk := .T.
    LOCAL nPosMeth, nNom := 0, c
 
@@ -2267,8 +2293,8 @@ STATIC PROCEDURE BilanSuivi()
 
 STATIC PROCEDURE MiseEnSurveillance()
 
-   LOCAL cFicDeb   := CheminFichier( Cfg( "GENERAL", "FICHIER_DEBITEURS", "DebSiren.dbf" ) )
-   LOCAL cFicSuivi := CheminFichier( Cfg( "GENERAL", "FICHIER_SUIVI", "CsSuivi.dbf" ) )
+   LOCAL cFicDeb   := CheminDonnees( Cfg( "GENERAL", "FICHIER_DEBITEURS", "DebSiren.dbf" ) )
+   LOCAL cFicSuivi := CheminTravail( Cfg( "GENERAL", "FICHIER_SUIVI", "CsSuivi.dbf" ) )
    LOCAL cChSiren  := Cfg( "CHAMPS", "SIREN", "SIREN" )
    LOCAL cChCA     := Cfg( "CHAMPS", "CA", "CA" )
    LOCAL cChRela   := Cfg( "CHAMPS", "CODERELA", "CODERELA" )
@@ -2385,7 +2411,7 @@ STATIC PROCEDURE MiseEnSurveillance()
    IF Cfg( "RETRAIT", "EXCLURE_SURVEIL", "1" ) == "1" .AND. ! Empty( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) )
       hExclus := DossiersExclus()
       IF hExclus == NIL
-         CsLog( "ERREUR : fichier des etats illisible : " + CheminFichier( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) ) + ;
+         CsLog( "ERREUR : fichier des etats illisible : " + CheminDonnees( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) ) + ;
                 " - mise en surveillance arretee" )
          DEB->( dbCloseArea() )
          SUIVI->( dbCloseArea() )
@@ -3215,8 +3241,8 @@ STATIC FUNCTION PortefeuilleSuivi( cNom )
 
 STATIC PROCEDURE RecupereAlertes()
 
-   LOCAL cFicAl    := CheminFichier( Cfg( "GENERAL", "FICHIER_ALERTES", "CsAlertes.dbf" ) )
-   LOCAL cFicSuivi := CheminFichier( Cfg( "GENERAL", "FICHIER_SUIVI", "CsSuivi.dbf" ) )
+   LOCAL cFicAl    := CheminTravail( Cfg( "GENERAL", "FICHIER_ALERTES", "CsAlertes.dbf" ) )
+   LOCAL cFicSuivi := CheminTravail( Cfg( "GENERAL", "FICHIER_SUIVI", "CsSuivi.dbf" ) )
    LOCAL cPrefixe  := Upper( Cfg( "PORTEFEUILLE", "PREFIXE_NOM", "DEB-" ) )
    LOCAL nJours    := Val( Cfg( "ALERTES", "JOURS", "30" ) )
    LOCAL lMarquer  := Cfg( "ALERTES", "MARQUER_TRAITEES", "0" ) == "1"
@@ -3890,6 +3916,9 @@ STATIC FUNCTION ChargeConfig( cIni, lSC )
    hb_default( @lSC, .F. )
    s_cIniFile := cIni
    IF ! hb_FileExists( cIni )
+      IF ! Empty( hb_FNameDir( cIni ) ) .AND. ! hb_DirExists( hb_FNameDir( cIni ) )
+         hb_DirBuild( hb_FNameDir( cIni ) )
+      ENDIF
       hb_MemoWrit( cIni, IniParDefaut( lSC ) )
       OutStd( "Fichier de parametres cree : " + cIni + hb_eol() + ;
               "Completez-le (identifiants Creditsafe, champs) puis relancez." + hb_eol() )
@@ -3917,16 +3946,152 @@ STATIC FUNCTION Cfg( cSection, cCle, cDefaut )
 
    RETURN cDefaut
 
-/* Nom de fichier : si pas de chemin, on le place dans [GENERAL] DOSSIER */
-STATIC FUNCTION CheminFichier( cFic )
+/* ==========================================================================
+ *  EMPLACEMENT DES FICHIERS
+ *  - fichiers de donnees (debiteurs, etats) : dossier du programme (ex. C:\Deparcom),
+ *    ou [GENERAL] DOSSIER_DONNEES ;
+ *  - fichiers du programme (parametres, suivi, alertes, journal, .etat, .stop) : sous-dossier
+ *    Creditsafe du dossier du programme (ex. C:\Deparcom\Creditsafe), cree automatiquement,
+ *    ou [GENERAL] DOSSIER_TRAVAIL ;
+ *  - un nom de fichier avec un chemin complet est utilise tel quel.
+ * ========================================================================== */
+#define SOUS_DOSSIER  "Creditsafe"
 
-   LOCAL cDossier := Cfg( "GENERAL", "DOSSIER", "" )
+STATIC FUNCTION DossierProgramme()
+   RETURN hb_DirSepAdd( hb_FNameDir( hb_ProgName() ) )
 
-   IF Empty( cDossier ) .OR. hb_ps() $ cFic .OR. "/" $ cFic .OR. ":" $ cFic
+STATIC FUNCTION EstCheminComplet( cFic )
+   RETURN Left( cFic, 1 ) == "\" .OR. Left( cFic, 1 ) == "/" .OR. ":" $ cFic
+
+/* cFic place dans cDossier s'il n'a pas de chemin complet */
+STATIC FUNCTION DansDossier( cDossier, cFic )
+
+   IF Empty( cDossier ) .OR. EstCheminComplet( cFic )
       RETURN cFic
    ENDIF
 
    RETURN hb_DirSepAdd( cDossier ) + cFic
+
+/* Dossier des donnees : DOSSIER_DONNEES (relatif = au dossier du programme), sinon dossier du programme */
+STATIC FUNCTION DossierDonnees()
+   RETURN DansDossier( DossierProgramme(), Cfg( "GENERAL", "DOSSIER_DONNEES", "" ) )
+
+/* Dossier de travail : DOSSIER_TRAVAIL (relatif = au dossier du programme), sinon dossier du .ini */
+STATIC FUNCTION DossierTravail()
+
+   LOCAL c := Cfg( "GENERAL", "DOSSIER_TRAVAIL", "" )
+
+   IF Empty( c )
+      RETURN hb_FNameDir( s_cIniFile )
+   ENDIF
+
+   RETURN DansDossier( DossierProgramme(), c )
+
+STATIC FUNCTION CheminDonnees( cFic )
+   RETURN DansDossier( DossierDonnees(), cFic )
+
+STATIC FUNCTION CheminTravail( cFic )
+   RETURN DansDossier( DossierTravail(), cFic )
+
+/* Chemin absolu en majuscules (pour comparer deux emplacements) */
+STATIC FUNCTION CheminAbsolu( cFic )
+
+   IF ! EstCheminComplet( cFic )
+      cFic := hb_DirSepAdd( hb_cwd() ) + cFic
+   ENDIF
+
+   RETURN Upper( StrTran( cFic, "/", "\" ) )
+
+/* Deplace un fichier (renommage, sinon copie puis effacement : autre disque). .T. si reussi */
+STATIC FUNCTION DeplaceFichier( cDe, cVers )
+
+   IF FRename( cDe, cVers ) == 0
+      RETURN .T.
+   ENDIF
+   IF hb_vfCopyFile( cDe, cVers ) == 0
+      IF FErase( cDe ) == 0
+         RETURN .T.
+      ENDIF
+      FErase( cVers )
+   ENDIF
+
+   RETURN .F.
+
+/* Fichier de parametres par defaut : ancienne place (a cote du programme) -> sous-dossier Creditsafe.
+   Renvoie un message (vide si rien a faire) ; cErr si le deplacement echoue. */
+STATIC FUNCTION MigreIni( cIni, cErr )
+
+   LOCAL cAncien := DossierProgramme() + hb_FNameNameExt( cIni ), cMsg := ""
+
+   cErr := ""
+   IF ! hb_DirExists( hb_FNameDir( cIni ) )
+      hb_DirBuild( hb_FNameDir( cIni ) )
+   ENDIF
+   IF ! hb_FileExists( cIni ) .AND. hb_FileExists( cAncien )
+      IF DeplaceFichier( cAncien, cIni )
+         cMsg := "Fichier deplace : " + cAncien + " -> " + cIni
+      ELSE
+         cErr := "impossible de deplacer " + cAncien + " vers " + cIni
+      ENDIF
+   ENDIF
+
+   RETURN cMsg
+
+/* Fichiers de travail encore a l'ancienne place (dossier du programme, ancien [GENERAL] DOSSIER,
+   dossier courant) : deplaces dans le dossier de travail. Renvoie les messages ; cErr si echec. */
+STATIC FUNCTION MigreFichiersTravail( cErr )
+
+   LOCAL aMsg := {}, aDossiers := {}, aFic := {}, cD, cF, cBase, cExt, cVers, cDe, aVus := {}
+
+   cErr := ""
+   IF ! Empty( DossierTravail() ) .AND. ! hb_DirExists( DossierTravail() )
+      hb_DirBuild( DossierTravail() )
+      IF ! hb_DirExists( DossierTravail() )
+         cErr := "impossible de creer le dossier " + DossierTravail()
+         RETURN aMsg
+      ENDIF
+      AAdd( aMsg, "Dossier cree : " + DossierTravail() )
+   ENDIF
+   FOR EACH cD IN { DossierProgramme(), Cfg( "GENERAL", "DOSSIER", "" ), hb_cwd() }
+      IF ! Empty( cD ) .AND. ! CheminAbsolu( hb_DirSepAdd( cD ) ) == CheminAbsolu( hb_DirSepAdd( iif( Empty( DossierTravail() ), hb_cwd(), DossierTravail() ) ) ) .AND. ;
+         AScan( aDossiers, {| x | CheminAbsolu( hb_DirSepAdd( x ) ) == CheminAbsolu( hb_DirSepAdd( cD ) ) } ) == 0
+         AAdd( aDossiers, cD )
+      ENDIF
+   NEXT
+   /* suivi et alertes (avec index, memo et ancienne version _av), journal, etat */
+   FOR EACH cF IN { Cfg( "GENERAL", "FICHIER_SUIVI", "CsSuivi.dbf" ), Cfg( "GENERAL", "FICHIER_ALERTES", "CsAlertes.dbf" ) }
+      IF ! EstCheminComplet( cF )
+         cBase := hb_FNameName( cF )
+         FOR EACH cExt IN { hb_FNameExt( cF ), ".cdx", ".fpt" }
+            AAdd( aFic, cBase + cExt )
+            AAdd( aFic, cBase + "_av" + cExt )
+         NEXT
+      ENDIF
+   NEXT
+   FOR EACH cF IN { Cfg( "GENERAL", "FICHIER_LOG", "creditsafe.log" ), hb_FNameName( s_cIniFile ) + ".etat" }
+      IF ! EstCheminComplet( cF )
+         AAdd( aFic, cF )
+      ENDIF
+   NEXT
+   FOR EACH cF IN aFic
+      cVers := CheminTravail( cF )
+      FOR EACH cD IN aDossiers
+         cDe := hb_DirSepAdd( cD ) + cF
+         IF hb_FileExists( cDe ) .AND. AScan( aVus, Upper( cF ) ) == 0
+            AAdd( aVus, Upper( cF ) )
+            IF hb_FileExists( cVers )
+               AAdd( aMsg, "ATTENTION : " + cDe + " ignore, " + cVers + " existe deja" )
+            ELSEIF DeplaceFichier( cDe, cVers )
+               AAdd( aMsg, "Fichier deplace : " + cDe + " -> " + cVers )
+            ELSE
+               cErr := "impossible de deplacer " + cDe + " vers " + cVers + " (fichier ouvert ?)"
+               RETURN aMsg
+            ENDIF
+         ENDIF
+      NEXT
+   NEXT
+
+   RETURN aMsg
 
 /* ==========================================================================
  *  INTERRUPTION
@@ -3936,7 +4101,7 @@ STATIC FUNCTION CheminFichier( cFic )
  *  s'arrete normalement : fichiers fermes, bilan ecrit dans le log.
  * ========================================================================== */
 STATIC FUNCTION FichierArret()
-   RETURN CheminFichier( Cfg( "GENERAL", "FICHIER_ARRET", "creditsafe.stop" ) )
+   RETURN CheminTravail( Cfg( "GENERAL", "FICHIER_ARRET", "creditsafe.stop" ) )
 
 /* Au demarrage : supprime un fichier d'arret oublie et vide le tampon clavier */
 STATIC PROCEDURE PrepareArret()
@@ -4039,11 +4204,13 @@ STATIC FUNCTION EstNomMode( c )
 /* Fichier de parametres d'un mode : SC<programme>.ini pour SC, <programme>.ini sinon (11bis) */
 STATIC FUNCTION IniDuMode( cNomMode )
 
+   LOCAL cDir := DossierProgramme() + SOUS_DOSSIER + hb_ps()
+
    IF Upper( ToS( cNomMode ) ) == "SC"
-      RETURN hb_FNameMerge( hb_FNameDir( hb_ProgName() ), "SC" + hb_FNameName( hb_ProgName() ), ".ini" )
+      RETURN cDir + "SC" + hb_FNameName( hb_ProgName() ) + ".ini"
    ENDIF
 
-   RETURN hb_FNameExtSet( hb_ProgName(), ".ini" )
+   RETURN cDir + hb_FNameName( hb_ProgName() ) + ".ini"
 
 STATIC FUNCTION NomMode()
    RETURN Cfg( "GENERAL", "NOM_MODE", "11bis" )
@@ -4127,11 +4294,17 @@ STATIC FUNCTION TitreFenetre()
 STATIC PROCEDURE ChangeMode()
 
    LOCAL cCible := iif( Upper( NomMode() ) == "SC", "11bis", "SC" ), cIni := IniDuMode( cCible ), cAncien := s_cIniFile
-   LOCAL lExiste := hb_FileExists( cIni )
+   LOCAL lExiste, cMsgIni, cErr := "", aMsg
 
    IF ! Confirme( "Passer en mode " + cCible + " (" + cIni + ") ?" )
       RETURN
    ENDIF
+   cMsgIni := MigreIni( cIni, @cErr )
+   IF ! Empty( cErr )
+      Attente( "ERREUR : " + cErr, "OK" )
+      RETURN
+   ENDIF
+   lExiste := hb_FileExists( cIni )
    IF ! ChargeConfig( cIni, cCible == "SC" )
       Attente( iif( lExiste, "Fichier de parametres illisible : " + cIni, ;
                     "Fichier de parametres cree : " + cIni + " - completez-le (identifiants Creditsafe) puis changez de mode." ), "OK" )
@@ -4145,7 +4318,16 @@ STATIC PROCEDURE ChangeMode()
    IF s_nLog != -1
       FClose( s_nLog )
    ENDIF
+   aMsg := MigreFichiersTravail( @cErr )
    OuvreLog()
+   IF ! Empty( cMsgIni )
+      CsLog( cMsgIni, .F. )
+   ENDIF
+   AEval( aMsg, {| m | CsLog( m, .F. ) } )
+   IF ! Empty( cErr )
+      CsLog( "ERREUR : " + cErr, .F. )
+      Attente( "ERREUR : " + cErr, "OK" )
+   ENDIF
    CsLog( "Mode " + NomMode() + " : parametres " + s_cIniFile, .F. )
    RepriseEtat()
    hb_gtInfo( HB_GTI_WINTITLE, TitreFenetre() )
@@ -4384,7 +4566,7 @@ STATIC PROCEDURE Compte( hStat, cCle )
 
 STATIC PROCEDURE OuvreLog()
 
-   LOCAL cFic := CheminFichier( Cfg( "GENERAL", "FICHIER_LOG", "creditsafe.log" ) )
+   LOCAL cFic := CheminTravail( Cfg( "GENERAL", "FICHIER_LOG", "creditsafe.log" ) )
 
    IF ! hb_FileExists( cFic )
       FClose( FCreate( cFic ) )
@@ -4442,7 +4624,8 @@ STATIC FUNCTION IniParDefaut( lSC )
       "; Parametres de creditsafe.exe - mode " + iif( lSC, "SC", "11bis" ) + CRLF + ;
       "[GENERAL]" + CRLF + ;
       "NOM_MODE=" + iif( lSC, "SC", "11bis" ) + CRLF + ;
-      "DOSSIER=\source\creditsafe" + CRLF + ;
+      "DOSSIER_DONNEES=" + CRLF + ;
+      "DOSSIER_TRAVAIL=" + CRLF + ;
       "FICHIER_DEBITEURS=" + iif( lSC, "Scdeb1.dbf", "DebSiren.dbf" ) + CRLF + ;
       "FICHIER_SUIVI=" + iif( lSC, "SCSuivi.dbf", "CsSuivi.dbf" ) + CRLF + ;
       "FICHIER_ALERTES=" + iif( lSC, "SCAlertes.dbf", "CsAlertes.dbf" ) + CRLF + ;
@@ -4495,7 +4678,7 @@ STATIC FUNCTION IniParDefaut( lSC )
       "PORTEFEUILLE_MODELE_REGLES=" + CRLF + ;
       "PAYS_REGLES=FR" + CRLF + CRLF + ;
       "[RETRAIT]" + CRLF + ;
-      "FICHIER_ETATS=" + iif( lSC, "C:\Deparcom\SCDEB2.DBF", "" ) + CRLF + ;
+      "FICHIER_ETATS=" + iif( lSC, "SCDEB2.DBF", "" ) + CRLF + ;
       "CHAMP_CLE=NUMERODOSS" + CRLF + ;
       "CHAMP_ETAT=ETAT" + CRLF + ;
       "VALEURS=S,Y,Z" + CRLF + ;
