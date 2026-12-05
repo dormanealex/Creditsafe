@@ -8,6 +8,7 @@ Programme Harbour `creditsafe.prg` qui utilise l'API Creditsafe Connect v1 (Glob
 | `creditsafe TEST` | teste les identifiants et liste les portefeuilles du compte |
 | `creditsafe SURVEIL` | met en surveillance les débiteurs de `DebSiren.dbf` (par SIREN, ou par nom + adresse si le SIREN manque) |
 | `creditsafe ALERTES` | récupère les alertes dans `CsAlertes.dbf` |
+| `creditsafe RETIRER SC` | mode SC : retire de la surveillance les dossiers en état S, Y ou Z (voir [Retirer les surveillances inutiles](#retirer-les-surveillances-inutiles-mode-sc)) |
 
 Arguments facultatifs : **séries** en 2ᵉ position, **fichier de paramètres** en 3ᵉ :
 
@@ -38,8 +39,10 @@ le programme ouvre le menu et attend qu'on appuie sur une touche.
 | 5 | Bilan du fichier de suivi : nombre de débiteurs par statut (dernier traitement de chacun), en réel et en simulation |
 | 6 | **Débiteurs à vérifier** : liste (TBrowse) des `A_VERIFIER` au dernier traitement de chaque débiteur : CA, débiteur, CP, ville, société proposée, sa ville, SIREN, note (en jaune si faible ; lignes de simulation en cyan). Molette, flèches, PgUp/PgDn. Colonne **Confiance** : note et barre colorée (vert = forte, au moins `SCORE_AUTO` ; jaune = moyenne, de `SCORE_AUTO` − 15 à `SCORE_AUTO` − 1 ; rouge = faible). Clic sur une ligne : détail, débiteur et société proposée côte à côte, **jauge de confiance** (niveau en clair et repère du seuil de surveillance automatique), avec la 2ᵉ société trouvée. Boutons **< Précédent** / **Suivant >** (ou flèches, PgUp/PgDn), **Reporter le SIREN**, **Rejeter** (voir plus bas) et **Copier le SIREN**. Après un report ou un rejet depuis le détail, le débiteur suivant s'affiche |
 | 7 | **Sociétés sous surveillance** : sociétés des portefeuilles `DEB-...` lues chez Creditsafe, complétées par le suivi (CA, débiteur, ville, date d'ajout). Si Creditsafe est injoignable, liste du suivi (ajouts en mode réel), avec un avertissement. Bouton **Copier le SIREN** |
+| R | **Retirer les surveillances inutiles** (mode SC) : liste des sociétés à retirer, puis retrait après confirmation (voir plus bas) |
 | 8 | Passer en mode réel ou en simulation, **pour la session seulement** (confirmation pour passer en réel) |
 | 9 | Nombre maximum de débiteurs à traiter, **pour la session seulement** |
+| M | Changer de mode (11bis ↔ SC) |
 | P | Modifier les paramètres dans le Bloc-notes, puis les recharger |
 | J | Consulter le journal dans le Bloc-notes |
 | 0 | Quitter (ou Échap) |
@@ -113,6 +116,7 @@ fichiers de suivi, d'alertes, de journal, de dernières séries (`.etat`) et d'a
 | Portefeuilles | `DEB-` + 2 premières lettres du CA | `SC-DEB-` + **mois du champ `DATE`** (ex. `SC-DEB-2026-11`, `0000-00` sans date) |
 | Suivi / alertes | `CsSuivi.dbf` / `CsAlertes.dbf` | `SCSuivi.dbf` / `SCAlertes.dbf` |
 | Journal | `creditsafe.log` | `SCcreditsafe.log` |
+| Retrait des surveillances inutiles | — | dossiers en état `S`, `Y` ou `Z` dans `SCDEB2.DBF` |
 
 **Choisir le mode** : mot-clé `SC` (ou `11BIS`) sur la ligne de commande, à n'importe quelle place après la fonction.
 
@@ -120,6 +124,7 @@ fichiers de suivi, d'alertes, de journal, de dernières séries (`.etat`) et d'a
 creditsafe SC                          (menu en mode SC)
 creditsafe SURVEIL ABCD,EFGH SC        (tâche planifiée en mode SC)
 creditsafe ALERTES SC
+creditsafe RETIRER SC                  (retrait des surveillances inutiles)
 creditsafe SURVEIL PJB                 (mode 11bis, comme avant)
 ```
 
@@ -199,9 +204,57 @@ sont ignorés. Les `INTROUVABLE` et `ERREUR` sont retentés.
 Un `CsSuivi.dbf` créé par une version précédente reçoit automatiquement les nouveaux champs : l'ancien fichier est
 gardé sous `CsSuivi_av.dbf` et ses enregistrements sont recopiés (le fichier doit être libre à ce moment-là).
 
+## Retirer les surveillances inutiles (mode SC)
+
+Un dossier dont le champ `ETAT` vaut **S**, **Y** ou **Z** dans `C:\Deparcom\SCDEB2.DBF` n'a plus besoin d'être
+surveillé. La liaison avec `Scdeb1.dbf` se fait par `NUMERODOSS`.
+
+```
+creditsafe RETIRER SC          (fiches de SCDEB2 modifiées depuis le passage précédent)
+creditsafe RETIRER TOUT SC     (relecture complète de SCDEB2)
+```
+
+Dans le menu : choix **R**. La liste montre les surveillances concernées (dossier, débiteur, société, portefeuille,
+état, date de mise à jour) et l'action prévue. Boutons **Retirer (n)** (avec confirmation), **Tout relire** /
+**Depuis la dernière fois**, **Actualiser**, **Retour au menu**.
+
+Fonctionnement :
+
+1. **Lecture incrémentale** : seules les fiches de `SCDEB2` dont `UPDATED_AT` (`AAAAMMJJ_HHMMSS`) est postérieur ou
+   égal à la position enregistrée sont lues. La position est gardée dans `SCcreditsafe.etat`, section `[RETRAIT]`
+   (`DERNIERE_MAJ`). Avec un tag d'index sur `UPDATED_AT` (`TAG_MAJ`, ou trouvé automatiquement), la lecture part
+   directement de cette position ; sinon le fichier est parcouru.
+2. Les surveillances viennent du **suivi** (`SCSuivi.dbf`) : dernière ligne `AJOUTE` / `DEJA` en mode réel de chaque
+   dossier, avec l'identifiant du portefeuille et de la société chez Creditsafe.
+3. **Société partagée** : si la même société, dans le même portefeuille, sert aussi à un dossier encore actif
+   (état hors S/Y/Z et accepté par le filtre `SD>0`), elle est **gardée** (ligne en jaune, « Gardée (dossier) »).
+   Les dossiers en double (même mois, même SIREN), regroupés sur une seule ligne du suivi, sont pris en compte :
+   la société n'est retirée que quand tous ces dossiers sont en S, Y ou Z.
+4. Retrait chez Creditsafe : `DELETE /monitoring/portfolios/{portefeuille}/companies/{société}` (une société déjà
+   absente, réponse 404, est considérée comme retirée). Une ligne **`RETIRE`** est écrite dans le suivi et dans le journal.
+5. La position n'avance que sur ce qui a été traité : après une erreur ou une interruption (Échap, fichier d'arrêt),
+   le passage suivant reprend à la plus ancienne surveillance non retirée. En **simulation**, rien n'est supprimé et la
+   position ne bouge pas.
+
+La **mise en surveillance** (`SURVEIL`) écarte aussi ces dossiers (compteur « Ecartées : dossier en état S,Y,Z » du
+bilan). Un dossier retiré qui repasse dans un autre état est de nouveau mis en surveillance au passage suivant.
+Les sociétés ajoutées à la main sur le site Creditsafe (absentes du suivi) ne sont pas concernées.
+
+Paramètres (`SCcreditsafe.ini`, section `[RETRAIT]`) :
+
+| Clé | Valeur | Rôle |
+|---|---|---|
+| `FICHIER_ETATS` | `C:\Deparcom\SCDEB2.DBF` | fichier des états (vide = fonction désactivée, cas du mode 11bis) |
+| `CHAMP_CLE` | `NUMERODOSS` | champ de liaison avec l'identifiant du débiteur (`[CHAMPS] CA`) |
+| `CHAMP_ETAT` | `ETAT` | champ de l'état |
+| `VALEURS` | `S,Y,Z` | états qui rendent la surveillance inutile |
+| `CHAMP_MAJ` | `UPDATED_AT` | date de mise à jour, pour la reprise |
+| `TAG_MAJ` | vide | tag d'index sur `UPDATED_AT` (vide = recherche automatique) |
+| `EXCLURE_SURVEIL` | `1` | 1 = `SURVEIL` écarte aussi ces dossiers |
+
 ## Interrompre un traitement en cours
 
-`SURVEIL` et `ALERTES` peuvent être arrêtés proprement en cours de route :
+`SURVEIL`, `ALERTES` et `RETIRER` peuvent être arrêtés proprement en cours de route :
 
 * **touche Échap** dans la fenêtre du programme ;
 * ou **création du fichier d'arrêt** `creditsafe.stop` dans le dossier des fichiers (`[GENERAL] FICHIER_ARRET`).
@@ -290,4 +343,6 @@ sont donc à vérifier avec `SIMULATION=0`, `ENVIRONNEMENT=SANDBOX` et `MAX_DEBI
   plusieurs variantes, mais il faut contrôler `CsSuivi.dbf` et `CsAlertes.dbf` ;
 * la numérotation des pages (à partir de 0 ou de 1). Le programme ne crée pas de doublons dans les deux cas ;
 * le format attendu par le `PUT` des règles d'alerte (copie depuis le modèle) ;
-* le nombre de sociétés que votre contrat autorise en surveillance.
+* le nombre de sociétés que votre contrat autorise en surveillance ;
+* la requête de retrait d'une société d'un portefeuille (`DELETE /monitoring/portfolios/{id}/companies/{id}`) :
+  lancer d'abord `creditsafe RETIRER SC` en simulation, puis en réel sur un petit nombre de dossiers.

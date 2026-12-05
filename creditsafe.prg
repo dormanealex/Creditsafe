@@ -10,6 +10,8 @@
  *                                                    (par SIREN, ou par nom + adresse si pas de SIREN)
  *    creditsafe ALERTES  [fichier.ini]            -> recupere les alertes (notification events)
  *    creditsafe TEST     [fichier.ini]            -> teste l'authentification et liste les portefeuilles
+ *    creditsafe RETIRER  [TOUT] SC                -> retire les surveillances des dossiers en etat S / Y / Z
+ *                                                    (fichier des etats, lecture incrementale par UPDATED_AT)
  *
  *    [series] : series de debiteurs a traiter = 3 premiers caracteres du CA, separees par des virgules
  *               (ex. ABC,DEF ; TOUT = tout le fichier). Remplace [SELECTION] SERIES du fichier .ini.
@@ -51,6 +53,7 @@ STATIC s_pFenetre  := NIL      /* fenetre GTWVT du menu */
 STATIC s_lFermer   := .F.      /* clic sur la croix de la fenetre */
 STATIC s_lSeriesArg := .F.     /* series donnees sur la ligne de commande (prioritaires) */
 STATIC s_cMarqueSeries := ""   /* origine des series affichee dans le menu (derniere serie traitee) */
+STATIC s_lToutRelire := .F.    /* RETIRER : relire tout le fichier des etats (argument TOUT, bouton du menu) */
 
 /* -------------------------------------------------------------------------- */
 
@@ -112,6 +115,8 @@ PROCEDURE Main( cMode, cArg2, cArg3, cArg4 )
       ENDIF
       CfgSession( "SELECTION", "SERIES", ChaineSeries( ListeSeries( cSeries ) ) )
       s_lSeriesArg := .T.
+      /* RETIRER TOUT : relecture complete du fichier des etats */
+      s_lToutRelire := ( Upper( AllTrim( cSeries ) ) == "TOUT" .OR. AllTrim( cSeries ) == "*" )
    ENDIF
 
    IF cMode == "MENU"
@@ -156,8 +161,10 @@ STATIC PROCEDURE Execute( cMode )
       RecupereAlertes()
    CASE cMode == "TEST"
       TestConnexion()
+   CASE cMode == "RETIRER"
+      RetireSurveillances()
    OTHERWISE
-      CsLog( "Mode inconnu : " + cMode + "  (MENU, SURVEIL, ALERTES ou TEST)" )
+      CsLog( "Mode inconnu : " + cMode + "  (MENU, SURVEIL, ALERTES, RETIRER ou TEST)" )
    ENDCASE
 
    CsLog( "===== Fin " + cMode + " =====" )
@@ -196,6 +203,7 @@ STATIC PROCEDURE MenuPrincipal()
                   "5. Bilan du fichier de suivi", ;
                   "6. Debiteurs a verifier (A_VERIFIER)", ;
                   "7. Societes sous surveillance", ;
+                  "R. Retirer les surveillances inutiles (etat " + Cfg( "RETRAIT", "VALEURS", "S,Y,Z" ) + ")", ;
                   "8. Passer en mode " + iif( s_lSimul, "REEL", "SIMULATION" ), ;
                   "9. Nombre maximum de debiteurs a traiter", ;
                   "M. Changer de mode (passer en " + iif( Upper( NomMode() ) == "SC", "11bis", "SC" ) + ")", ;
@@ -206,7 +214,7 @@ STATIC PROCEDURE MenuPrincipal()
       nChoix := ChoixMenu( aItems, 11, Int( ( MaxCol() - 51 ) / 2 ), 52, nChoix )
 
       DO CASE
-      CASE nChoix == 0 .OR. nChoix == 13 .OR. s_lFermer
+      CASE nChoix == 0 .OR. nChoix == 14 .OR. s_lFermer
          lFin := .T.
          nChoix := 1
       CASE nChoix == 1
@@ -227,6 +235,8 @@ STATIC PROCEDURE MenuPrincipal()
       CASE nChoix == 7
          ListeSurveillance()
       CASE nChoix == 8
+         ListeRetraits()
+      CASE nChoix == 9
          IF s_lSimul
             IF Confirme( "Passer en mode REEL (les societes seront vraiment ajoutees) ?" )
                CfgSession( "GENERAL", "SIMULATION", "0" )
@@ -234,13 +244,13 @@ STATIC PROCEDURE MenuPrincipal()
          ELSE
             CfgSession( "GENERAL", "SIMULATION", "1" )
          ENDIF
-      CASE nChoix == 9
-         SaisieMaxDebiteurs()
       CASE nChoix == 10
-         ChangeMode()
+         SaisieMaxDebiteurs()
       CASE nChoix == 11
-         ModifieParametres()
+         ChangeMode()
       CASE nChoix == 12
+         ModifieParametres()
+      CASE nChoix == 13
          OuvreBlocNotes( CheminFichier( Cfg( "GENERAL", "FICHIER_LOG", "creditsafe.log" ) ) )
       ENDCASE
    ENDDO
@@ -426,11 +436,7 @@ STATIC PROCEDURE SauveEtat( cSeries )
 
    LOCAL cDate := DToC( Date() ) + " " + Left( Time(), 5 )
 
-   IF hb_MemoWrit( FichierEtat(), ;
-         "; Dernieres series traitees depuis le menu (fichier genere par creditsafe, inutile de le modifier)" + CRLF + ;
-         "[MENU]" + CRLF + ;
-         "SERIES=" + cSeries + CRLF + ;
-         "DATE=" + cDate + CRLF )
+   IF EcritEtat( "MENU", { "SERIES" => cSeries, "DATE" => cDate } )
       s_cMarqueSeries := "derniere serie traitee le " + cDate
    ELSE
       CsLog( "ATTENTION : impossible d'enregistrer les series dans " + FichierEtat(), .F. )
@@ -438,16 +444,44 @@ STATIC PROCEDURE SauveEtat( cSeries )
 
    RETURN
 
+/* Lit une section du fichier d'etat (hash vide si absente) */
+STATIC FUNCTION LitEtat( cSection )
+
+   LOCAL hEtat, hSec
+
+   IF hb_FileExists( FichierEtat() )
+      hEtat := hb_iniRead( FichierEtat(), .F. )
+      hSec  := iif( HB_ISHASH( hEtat ), HGetCI( hEtat, cSection ), NIL )
+      IF HB_ISHASH( hSec )
+         RETURN hSec
+      ENDIF
+   ENDIF
+
+   RETURN { => }
+
+/* Ecrit une section du fichier d'etat en conservant les autres (MENU : dernieres series ; RETRAIT : reprise) */
+STATIC FUNCTION EcritEtat( cSection, hVal )
+
+   LOCAL aSections := { "MENU", "RETRAIT" }, cTxt, c, hSec, k
+
+   cTxt := "; Etat de creditsafe (fichier genere par le programme, inutile de le modifier)" + CRLF
+   FOR EACH c IN aSections
+      hSec := iif( c == cSection, hVal, LitEtat( c ) )
+      IF ! Empty( hSec )
+         cTxt += "[" + c + "]" + CRLF
+         FOR EACH k IN hb_HKeys( hSec )
+            cTxt += k + "=" + ToS( hSec[ k ] ) + CRLF
+         NEXT
+      ENDIF
+   NEXT
+
+   RETURN hb_MemoWrit( FichierEtat(), cTxt )
+
 STATIC PROCEDURE RepriseEtat()
 
-   LOCAL hEtat, hSec, cSeries, cDate, lValides := .T.
+   LOCAL hSec := LitEtat( "MENU" ), cSeries, cDate, lValides := .T.
 
-   IF ! hb_FileExists( FichierEtat() )
-      RETURN
-   ENDIF
-   hEtat := hb_iniRead( FichierEtat(), .F. )
-   hSec  := iif( HB_ISHASH( hEtat ), HGetCI( hEtat, "MENU" ), NIL )
-   IF ! HB_ISHASH( hSec )
+   IF Empty( hSec )
       RETURN
    ENDIF
    cSeries := HGetCI( hSec, "SERIES" )
@@ -912,6 +946,588 @@ STATIC FUNCTION NoteAV( h )
    RETURN iif( HB_ISNUMERIC( h[ "SCORE" ] ), h[ "SCORE" ], 0 )
 
 /* ==========================================================================
+ *  RETRAIT DES SURVEILLANCES INUTILES (mode SC : etat S / Y / Z dans SCDEB2.DBF)
+ *  - lecture incrementale du fichier des etats : seulement les fiches dont UPDATED_AT
+ *    (texte AAAAMMJJ_HHMMSS) est >= a la position enregistree dans le fichier d'etat ([RETRAIT]) ;
+ *  - les surveillances a retirer viennent du suivi (derniere ligne AJOUTE / DEJA, mode REEL,
+ *    avec l'identifiant du portefeuille et de la societe) : une requete DELETE par societe ;
+ *  - trace : ligne RETIRE dans le suivi et dans le journal ;
+ *  - la position n'avance que sur ce qui a ete traite sans erreur.
+ * ========================================================================== */
+
+/* Ouvre le fichier des etats (alias ETATS). Renvoie .F. s'il est absent ou illisible. */
+STATIC FUNCTION OuvreEtats()
+
+   LOCAL cFic := CheminFichier( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) ), lOk := .T.
+
+   IF Empty( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) ) .OR. ! hb_FileExists( cFic )
+      RETURN .F.
+   ENDIF
+   BEGIN SEQUENCE WITH {| e | Break( e ) }
+      dbUseArea( .T., "SIXCDX", cFic, "ETATS", .T., .T., CdpDbf() )
+   RECOVER
+      lOk := .F.
+   END SEQUENCE
+
+   RETURN lOk
+
+STATIC FUNCTION ValeursRetrait()
+
+   LOCAL aVal := {}, c
+
+   FOR EACH c IN hb_ATokens( StrTran( Cfg( "RETRAIT", "VALEURS", "S,Y,Z" ), ";", "," ), "," )
+      IF ! Empty( c )
+         AAdd( aVal, Upper( AllTrim( c ) ) )
+      ENDIF
+   NEXT
+
+   RETURN aVal
+
+/* Tous les dossiers en etat S / Y / Z (pour ecarter ces dossiers de la mise en surveillance). NIL si illisible. */
+STATIC FUNCTION DossiersExclus()
+
+   LOCAL hRes := { => }, aVal := ValeursRetrait(), nPosCle, nPosEtat
+
+   IF ! OuvreEtats()
+      RETURN NIL
+   ENDIF
+   nPosCle  := ETATS->( FieldPos( Cfg( "RETRAIT", "CHAMP_CLE", "NUMERODOSS" ) ) )
+   nPosEtat := ETATS->( FieldPos( Cfg( "RETRAIT", "CHAMP_ETAT", "ETAT" ) ) )
+   IF nPosCle == 0 .OR. nPosEtat == 0
+      ETATS->( dbCloseArea() )
+      RETURN NIL
+   ENDIF
+   ETATS->( ordSetFocus( 0 ) )
+   ETATS->( dbGoTop() )
+   DO WHILE ! ETATS->( Eof() )
+      IF AScan( aVal, {| v | v == Upper( AllTrim( ToS( ETATS->( FieldGet( nPosEtat ) ) ) ) ) } ) > 0
+         hRes[ AllTrim( ToS( ETATS->( FieldGet( nPosCle ) ) ) ) ] := .T.
+      ENDIF
+      ETATS->( dbSkip() )
+   ENDDO
+   ETATS->( dbCloseArea() )
+
+   RETURN hRes
+
+/* Surveillances a retirer. Renvoie un tableau de hashes (dossier, societe, portefeuille, etat, maj...).
+   Par reference : cDepart (position de reprise utilisee), cMaxLu (plus grand UPDATED_AT lu),
+   nLus (fiches lues), nCand (dossiers en etat S/Y/Z parmi elles), cErr (erreur bloquante). */
+STATIC FUNCTION CalculeRetraits( lTout, cDepart, cMaxLu, nLus, nCand, cErr )
+
+   LOCAL aVal := ValeursRetrait(), cChMaj := Cfg( "RETRAIT", "CHAMP_MAJ", "UPDATED_AT" )
+   LOCAL nPosCle, nPosEtat, nPosMaj, cTag := "", hCand := { => }, cMaj, cEtat, cCle
+   LOCAL cFicSuivi := CheminFichier( Cfg( "GENERAL", "FICHIER_SUIVI", "CsSuivi.dbf" ) ), lOk := .T.
+   LOCAL hActif := { => }, hParSoc := { => }, aRes := {}, k, h, cSoc, c
+   LOCAL hExclus, hDeb, hCleDe := { => }, hParCle := { => }, hVu := { => }, aLignes
+
+   cDepart := iif( lTout, "", ToS( hb_HGetDef( LitEtat( "RETRAIT" ), "DERNIERE_MAJ", "" ) ) )
+   cMaxLu  := cDepart
+   nLus    := 0
+   nCand   := 0
+   cErr    := ""
+
+   IF Empty( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) )
+      cErr := "aucun fichier des etats ([RETRAIT] FICHIER_ETATS) pour le mode " + NomMode()
+      RETURN {}
+   ENDIF
+   IF ! OuvreEtats()
+      cErr := "fichier des etats introuvable ou illisible : " + CheminFichier( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) )
+      RETURN {}
+   ENDIF
+   nPosCle  := ETATS->( FieldPos( Cfg( "RETRAIT", "CHAMP_CLE", "NUMERODOSS" ) ) )
+   nPosEtat := ETATS->( FieldPos( Cfg( "RETRAIT", "CHAMP_ETAT", "ETAT" ) ) )
+   nPosMaj  := ETATS->( FieldPos( cChMaj ) )
+   IF nPosCle == 0 .OR. nPosEtat == 0
+      ETATS->( dbCloseArea() )
+      cErr := "champ " + iif( nPosCle == 0, Cfg( "RETRAIT", "CHAMP_CLE", "NUMERODOSS" ), Cfg( "RETRAIT", "CHAMP_ETAT", "ETAT" ) ) + ;
+              " absent du fichier des etats"
+      RETURN {}
+   ENDIF
+
+   /* 1) fiches modifiees depuis la derniere fois (tag sur UPDATED_AT s'il existe, sinon lecture du fichier) */
+   SELECT ETATS
+   IF nPosMaj > 0 .AND. ! Empty( cDepart )
+      cTag := TagChamp( cChMaj, Cfg( "RETRAIT", "TAG_MAJ", "" ) )
+   ENDIF
+   IF ! Empty( cTag )
+      ETATS->( ordSetFocus( cTag ) )
+      ETATS->( dbSeek( cDepart, .T. ) )
+   ELSE
+      ETATS->( ordSetFocus( 0 ) )
+      ETATS->( dbGoTop() )
+   ENDIF
+   DO WHILE ! ETATS->( Eof() )
+      cMaj := iif( nPosMaj > 0, AllTrim( ToS( ETATS->( FieldGet( nPosMaj ) ) ) ), "" )
+      IF Empty( cTag ) .AND. ! Empty( cDepart ) .AND. cMaj < cDepart
+         ETATS->( dbSkip() )
+         LOOP
+      ENDIF
+      nLus++
+      IF Empty( cMaxLu ) .OR. cMaj > cMaxLu     /* ( "x" > "" ) est faux en Harbour (SET EXACT OFF) */
+         cMaxLu := cMaj
+      ENDIF
+      cEtat := Upper( AllTrim( ToS( ETATS->( FieldGet( nPosEtat ) ) ) ) )
+      IF AScan( aVal, {| v | v == cEtat } ) > 0
+         hCand[ AllTrim( ToS( ETATS->( FieldGet( nPosCle ) ) ) ) ] := { cEtat, cMaj }
+      ENDIF
+      ETATS->( dbSkip() )
+   ENDDO
+   ETATS->( dbCloseArea() )
+   nCand := Len( hCand )
+   IF Empty( hCand ) .OR. ! hb_FileExists( cFicSuivi )
+      RETURN {}
+   ENDIF
+
+   /* 2) surveillances en cours d'apres le suivi : derniere ligne AJOUTE / DEJA / RETIRE (mode REEL)
+         par dossier + portefeuille + societe */
+   BEGIN SEQUENCE WITH {| e | Break( e ) }
+      dbUseArea( .T., "SIXCDX", cFicSuivi, "AVERIF", .T., .T., CdpDbf() )
+   RECOVER
+      lOk := .F.
+   END SEQUENCE
+   IF ! lOk
+      cErr := "fichier de suivi illisible : " + cFicSuivi
+      RETURN {}
+   ENDIF
+   AVERIF->( ordSetFocus( 0 ) )
+   AVERIF->( dbGoTop() )
+   DO WHILE ! AVERIF->( Eof() )
+      c := AllTrim( AVERIF->STATUT )
+      IF AllTrim( AVERIF->MODE ) == "REEL" .AND. ! Empty( AVERIF->CS_ID ) .AND. ;
+         ( c == "AJOUTE" .OR. c == "DEJA" .OR. c == "RETIRE" )
+         k := AllTrim( AVERIF->CA ) + "|" + AllTrim( AVERIF->PORTF_ID ) + "|" + AllTrim( AVERIF->CS_ID )
+         IF c == "RETIRE"
+            IF hb_HHasKey( hActif, k )
+               hb_HDel( hActif, k )
+            ENDIF
+         ELSE
+            hActif[ k ] := { "LIGNE" => k, "MODE" => "REEL", "SERIE" => AVERIF->SERIE, "SIREN_ORI" => AVERIF->SIREN_ORI, ;
+                             "DEB_RECNO" => AVERIF->DEB_RECNO, "CA" => AllTrim( AVERIF->CA ), "CODERELA" => AllTrim( AVERIF->CODERELA ), ;
+                             "NOM_DEB" => AllTrim( AVERIF->NOM_DEB ), "SIREN" => AllTrim( AVERIF->SIREN ), ;
+                             "CS_ID" => AllTrim( AVERIF->CS_ID ), "CS_NOM" => AllTrim( AVERIF->CS_NOM ), ;
+                             "CS_VILLE" => ChampSuivi( "CS_VILLE" ), "PORTF_NOM" => AllTrim( AVERIF->PORTF_NOM ), ;
+                             "PORTF_ID" => AllTrim( AVERIF->PORTF_ID ), "SCORE" => ChampSuivi( "SCORE" ) }
+         ENDIF
+      ENDIF
+      AVERIF->( dbSkip() )
+   ENDDO
+   AVERIF->( dbCloseArea() )
+
+   IF Empty( hActif )
+      RETURN {}
+   ENDIF
+
+   /* 3) une societe peut servir a plusieurs dossiers. La mise en surveillance regroupe sur une seule
+         ligne du suivi les dossiers d'un meme groupe ayant le meme SIREN (dossiers en double) : le
+         fichier des debiteurs donne, pour chaque groupe|SIREN, les dossiers encore actifs, et le
+         groupe|SIREN des dossiers en etat S / Y / Z. Les etats complets sont relus : un dossier passe
+         en S avant la derniere fois n'est plus dans hCand mais ne garde plus la societe. */
+   hExclus := DossiersExclus()
+   IF hExclus == NIL
+      cErr := "fichier des etats illisible : " + CheminFichier( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) )
+      RETURN {}
+   ENDIF
+   hDeb := DossiersDebiteurs( hExclus, hCand, @hCleDe, @cErr )
+   IF ! Empty( cErr )
+      RETURN {}
+   ENDIF
+   FOR EACH h IN hActif
+      cSoc := h[ "PORTF_ID" ] + "|" + h[ "CS_ID" ]
+      IF ! hb_HHasKey( hParSoc, cSoc )
+         hParSoc[ cSoc ] := {}
+      ENDIF
+      AAdd( hParSoc[ cSoc ], h )
+      k := CleSuivi( h )
+      IF ! hb_HHasKey( hParCle, k )
+         hParCle[ k ] := {}
+      ENDIF
+      AAdd( hParCle[ k ], h )
+   NEXT
+
+   /* surveillances concernees : celles du dossier lui-meme, ou de la ligne du suivi qui le regroupe
+      avec d'autres dossiers (meme groupe, meme SIREN) quand ces dossiers sont tous exclus */
+   FOR EACH k IN hb_HKeys( hCand )
+      aLignes := {}
+      FOR EACH h IN hActif
+         IF h[ "CA" ] == k
+            AAdd( aLignes, h )
+         ENDIF
+      NEXT
+      IF Empty( aLignes ) .AND. hb_HHasKey( hCleDe, k )
+         FOR EACH h IN hb_HGetDef( hParCle, hCleDe[ k ], {} )
+            IF hb_HHasKey( hExclus, h[ "CA" ] )
+               AAdd( aLignes, h )
+            ENDIF
+         NEXT
+      ENDIF
+      FOR EACH h IN aLignes
+         IF ! hb_HHasKey( hVu, h[ "LIGNE" ] )
+            hVu[ h[ "LIGNE" ] ] := .T.
+            h[ "ETAT" ]  := hCand[ k ][ 1 ]
+            h[ "MAJ" ]   := hCand[ k ][ 2 ]
+            h[ "DOSSIER_ETAT" ] := k        /* dossier dont l'etat a declenche le retrait */
+            AAdd( aRes, h )
+         ENDIF
+      NEXT
+   NEXT
+
+   FOR EACH h IN aRes
+      cCle := h[ "CA" ]
+      h[ "PARTAGE" ]    := ""
+      h[ "COMPAGNONS" ] := {}     /* autres lignes du suivi (dossiers exclus) sur la meme societe : retirees avec elle */
+      FOR EACH c IN hParSoc[ h[ "PORTF_ID" ] + "|" + h[ "CS_ID" ] ]
+         IF ! c[ "CA" ] == cCle
+            IF hb_HHasKey( hExclus, c[ "CA" ] )
+               IF ! hb_HHasKey( hVu, c[ "LIGNE" ] )
+                  AAdd( h[ "COMPAGNONS" ], c )
+               ENDIF
+            ELSEIF Empty( h[ "PARTAGE" ] )
+               h[ "PARTAGE" ] := c[ "CA" ]
+            ENDIF
+         ENDIF
+      NEXT
+      IF Empty( h[ "PARTAGE" ] )
+         FOR EACH c IN hb_HGetDef( hDeb, CleSuivi( h ), {} )
+            IF ! c == cCle
+               h[ "PARTAGE" ] := c
+               EXIT
+            ENDIF
+         NEXT
+      ENDIF
+   NEXT
+   ASort( aRes,,, {| x, y | x[ "CA" ] < y[ "CA" ] } )
+
+   RETURN aRes
+
+/* Cle groupe|SIREN d'une ligne du suivi (celle que la mise en surveillance utilise contre les doublons) */
+STATIC FUNCTION CleSuivi( h )
+   RETURN Upper( AllTrim( h[ "SERIE" ] ) ) + "|" + AllTrim( h[ "SIREN_ORI" ] )
+
+/* Lecture du fichier des debiteurs. Renvoie un hash groupe|SIREN -> { dossiers encore actifs }
+   (filtre respecte, etat hors S / Y / Z). hCleDe recoit le groupe|SIREN des dossiers de hCand. */
+STATIC FUNCTION DossiersDebiteurs( hExclus, hCand, hCleDe, cErr )
+
+   LOCAL cFicDeb   := CheminFichier( Cfg( "GENERAL", "FICHIER_DEBITEURS", "DebSiren.dbf" ) )
+   LOCAL cFiltre   := Cfg( "CHAMPS", "FILTRE", "" ), bFiltre, xFiltre
+   LOCAL cSerieDef := Cfg( "PORTEFEUILLE", "SERIE_PAR_DEFAUT", "ZZ" ), nLongGroupe := LongGroupe()
+   LOCAL cChGroupe := Cfg( "PORTEFEUILLE", "CHAMP_GROUPE", "" )
+   LOCAL nPosSiren, nPosCA, nPosRela, nPosGroupe := 0, aPosNom, aPosCP, aPosVille
+   LOCAL hRes := { => }, cCA, cRela, cSirenOri, cCle, lOk := .T., lExclu
+
+   IF ! hb_FileExists( cFicDeb )
+      RETURN hRes
+   ENDIF
+   BEGIN SEQUENCE WITH {| e | Break( e ) }
+      dbUseArea( .T., "SIXCDX", cFicDeb, "DEB", .T., .T., CdpDbf() )
+   RECOVER
+      lOk := .F.
+   END SEQUENCE
+   IF ! lOk
+      cErr := "fichier des debiteurs illisible : " + cFicDeb
+      RETURN hRes
+   ENDIF
+   DEB->( ordSetFocus( 0 ) )
+   nPosSiren := DEB->( FieldPos( Cfg( "CHAMPS", "SIREN", "SIREN" ) ) )
+   nPosCA    := DEB->( FieldPos( Cfg( "CHAMPS", "CA", "CA" ) ) )
+   nPosRela  := DEB->( FieldPos( Cfg( "CHAMPS", "CODERELA", "CODERELA" ) ) )
+   IF ! Empty( cChGroupe )
+      nPosGroupe := DEB->( FieldPos( cChGroupe ) )
+   ENDIF
+   aPosNom   := PosChampsMuet( StrTran( Cfg( "CHAMPS", "NOM", "NOM" ), "|", "+" ) )
+   aPosCP    := PosChampsMuet( Cfg( "CHAMPS", "CP", "" ) )
+   aPosVille := PosChampsMuet( Cfg( "CHAMPS", "VILLE", "" ) )
+   IF ! Empty( cFiltre )
+      BEGIN SEQUENCE WITH {| e | Break( e ) }
+         bFiltre := hb_macroBlock( cFiltre )
+      RECOVER
+         bFiltre := NIL
+      END SEQUENCE
+   ENDIF
+   SELECT DEB
+   DEB->( dbGoTop() )
+   DO WHILE ! DEB->( Eof() )
+      cCA := iif( nPosCA > 0, AllTrim( ToS( DEB->( FieldGet( nPosCA ) ) ) ), "" )
+      lExclu := hb_HHasKey( hExclus, cCA )
+      IF ! lExclu .OR. hb_HHasKey( hCand, cCA )
+         cRela     := iif( nPosRela > 0, AllTrim( ToS( DEB->( FieldGet( nPosRela ) ) ) ), "" )
+         cSirenOri := iif( nPosSiren > 0, SirenTexte( DEB->( FieldGet( nPosSiren ) ) ), "" )
+         IF Empty( cSirenOri )
+            cSirenOri := CleNom( PremierChamp( aPosNom ), ValeurChamps( aPosCP ), ValeurChamps( aPosVille ) )
+         ENDIF
+         cCle := AllTrim( GroupeFiche( nPosGroupe, cCA, cRela, cSerieDef, nLongGroupe ) ) + "|" + cSirenOri
+         IF hb_HHasKey( hCand, cCA )
+            hCleDe[ cCA ] := cCle
+         ENDIF
+         IF ! lExclu
+            xFiltre := .T.
+            IF bFiltre != NIL
+               BEGIN SEQUENCE WITH {| e | Break( e ) }
+                  xFiltre := Eval( bFiltre )
+               RECOVER
+                  xFiltre := .T.        /* filtre illisible : on considere le dossier actif (prudence) */
+               END SEQUENCE
+            ENDIF
+            IF ! HB_ISLOGICAL( xFiltre ) .OR. xFiltre
+               IF ! hb_HHasKey( hRes, cCle )
+                  hRes[ cCle ] := {}
+               ENDIF
+               AAdd( hRes[ cCle ], cCA )
+            ENDIF
+         ENDIF
+      ENDIF
+      DEB->( dbSkip() )
+   ENDDO
+   DEB->( dbCloseArea() )
+
+   RETURN hRes
+
+/* Fonction RETIRER (ligne de commande ou menu) */
+STATIC PROCEDURE RetireSurveillances()
+
+   LOCAL aR, cDepart := "", cMaxLu := "", nLus := 0, nCand := 0, cErr := "", h, nStatus, cResp
+   LOCAL cMinEchec := "", hStat := { => }, lInterrompu := .F., k, nRetire := 0, hFait := { => }, c, cSoc
+
+   aR := CalculeRetraits( s_lToutRelire, @cDepart, @cMaxLu, @nLus, @nCand, @cErr )
+   IF ! Empty( cErr )
+      CsLog( "ERREUR : " + cErr )
+      RETURN
+   ENDIF
+   CsLog( "Retraits : " + iif( Empty( cDepart ), "lecture complete du fichier des etats", ;
+                               "fiches modifiees depuis " + FormatMaj( cDepart ) ) + ;
+          " - " + hb_ntos( nLus ) + " fiche(s) lue(s), " + hb_ntos( nCand ) + " dossier(s) en etat " + ;
+          Cfg( "RETRAIT", "VALEURS", "S,Y,Z" ) + ", " + hb_ntos( Len( aR ) ) + " surveillance(s) concernee(s)" )
+
+   IF ! Empty( aR ) .AND. ! s_lSimul .AND. ! Authentifier()
+      RETURN                                   /* la position de reprise n'avance pas */
+   ENDIF
+   PrepareArret()
+   FOR EACH h IN aR
+      IF DemandeArret()
+         lInterrompu := .T.
+         /* les surveillances non traitees seront relues au prochain passage */
+         FOR k := h:__enumIndex() TO Len( aR )
+            cMinEchec := MinMaj( cMinEchec, aR[ k ][ "MAJ" ] )
+         NEXT
+         EXIT
+      ENDIF
+      DO CASE
+      CASE ! Empty( h[ "PARTAGE" ] )
+         CsLog( "CONSERVE  " + h[ "CA" ] + "  " + h[ "CS_NOM" ] + " (" + h[ "PORTF_NOM" ] + ") : societe aussi surveillee pour le dossier " + h[ "PARTAGE" ] )
+         Compte( hStat, "CONSERVE" )
+      CASE s_lSimul
+         CsLog( "SIMULE    " + h[ "CA" ] + "  " + h[ "CS_NOM" ] + " (" + h[ "SIREN" ] + ") retiree de " + h[ "PORTF_NOM" ] + ;
+                "  [etat " + h[ "ETAT" ] + EtatDe( h ) + "]" )
+         Compte( hStat, "SIMULE" )
+      OTHERWISE
+         nStatus := 0
+         cResp   := ""
+         cSoc    := h[ "PORTF_ID" ] + "|" + h[ "CS_ID" ]
+         IF hb_HHasKey( hFait, cSoc )
+            nStatus := 204      /* societe deja retiree pour un autre dossier de cette liste */
+         ELSE
+            HttpJson( "DELETE", "/monitoring/portfolios/" + h[ "PORTF_ID" ] + "/companies/" + h[ "CS_ID" ], NIL, @nStatus, @cResp )
+         ENDIF
+         IF ( nStatus >= 200 .AND. nStatus < 300 ) .OR. nStatus == 404
+            hFait[ cSoc ] := .T.
+            NoteSuiviAV( h, "RETIRE", "Retiree (etat " + h[ "ETAT" ] + ", maj " + FormatMaj( h[ "MAJ" ] ) + ")" + ;
+                                      iif( nStatus == 404, " - deja absente chez Creditsafe", "" ) )
+            FOR EACH c IN h[ "COMPAGNONS" ]
+               NoteSuiviAV( c, "RETIRE", "Retiree avec le dossier " + h[ "CA" ] + " (meme societe)" )
+            NEXT
+            CsLog( "RETIRE    " + h[ "CA" ] + "  " + h[ "CS_NOM" ] + " (" + h[ "SIREN" ] + ") retiree de " + h[ "PORTF_NOM" ] + ;
+                   "  [etat " + h[ "ETAT" ] + EtatDe( h ) + "]" + iif( nStatus == 404, " (deja absente chez Creditsafe)", "" ), .T. )
+            Compte( hStat, "RETIRE" )
+            nRetire++
+         ELSE
+            CsLog( "ERREUR    " + h[ "CA" ] + "  " + h[ "CS_NOM" ] + " : HTTP " + hb_ntos( nStatus ) + " " + MessageErreur( cResp ) )
+            Compte( hStat, "ERREUR" )
+            cMinEchec := MinMaj( cMinEchec, h[ "MAJ" ] )
+         ENDIF
+      ENDCASE
+   NEXT
+
+   /* position de reprise : jusqu'a la plus ancienne surveillance non traitee, sinon jusqu'a la derniere fiche lue */
+   IF ! s_lSimul .AND. ( ! Empty( cMaxLu ) .OR. ! Empty( cMinEchec ) )
+      k := iif( Empty( cMinEchec ), cMaxLu, cMinEchec )
+      EcritEtat( "RETRAIT", { "DERNIERE_MAJ" => k, "DATE" => DToC( Date() ) + " " + Left( Time(), 5 ) } )
+      CsLog( "Prochaine reprise : fiches modifiees depuis " + FormatMaj( k ) + iif( lInterrompu, " (traitement interrompu)", "" ) )
+   ENDIF
+   CsLog( "Bilan :" )
+   FOR EACH k IN hb_HKeys( hStat )
+      CsLog( "   " + PadR( k, 12 ) + Str( hStat[ k ], 7 ) )
+   NEXT
+   HB_SYMBOL_UNUSED( nRetire )
+
+   RETURN
+
+/* " du dossier X" quand l'etat vient d'un autre dossier regroupe sur la meme ligne du suivi */
+STATIC FUNCTION EtatDe( h )
+   RETURN iif( h[ "DOSSIER_ETAT" ] == h[ "CA" ], "", " du dossier " + h[ "DOSSIER_ETAT" ] )
+
+STATIC FUNCTION MinMaj( cA, cB )
+   RETURN iif( Empty( cA ), cB, iif( Empty( cB ), cA, iif( cA < cB, cA, cB ) ) )
+
+/* "20260326_154200" -> "26/03/2026 15:42:00" (sinon la valeur telle quelle) */
+STATIC FUNCTION FormatMaj( c )
+
+   c := AllTrim( ToS( c ) )
+   IF Len( c ) == 15 .AND. SubStr( c, 9, 1 ) == "_"
+      RETURN SubStr( c, 7, 2 ) + "/" + SubStr( c, 5, 2 ) + "/" + Left( c, 4 ) + " " + ;
+             SubStr( c, 10, 2 ) + ":" + SubStr( c, 12, 2 ) + ":" + SubStr( c, 14, 2 )
+   ENDIF
+
+   RETURN c
+
+/* Menu : liste des surveillances qui seraient retirees, puis retrait apres confirmation */
+STATIC PROCEDURE ListeRetraits()
+
+   LOCAL aListe, nPos := 1, oB, nTouche, aPos, lFin := .F., lRelire := .T., lFond := .T., lTout := .F.
+   LOCAL cDepart, cMaxLu, nLus, nCand, cErr, cInfo := "", nARetirer, aBoutons
+
+   DO WHILE ! lFin .AND. ! s_lFermer
+      IF lRelire
+         SetColor( COUL_FOND )
+         CLS
+         @ Int( MaxRow() / 2 ), 0 SAY PadC( "Lecture du fichier des etats...", MaxCol() + 1 )
+         cDepart := ""
+         cMaxLu  := ""
+         nLus    := 0
+         nCand   := 0
+         cErr    := ""
+         aListe  := CalculeRetraits( lTout, @cDepart, @cMaxLu, @nLus, @nCand, @cErr )
+         nARetirer := 0
+         AEval( aListe, {| h | iif( Empty( h[ "PARTAGE" ] ), nARetirer++, NIL ) } )
+         cInfo := iif( ! Empty( cErr ), "ERREUR : " + cErr, ;
+                  iif( Empty( cDepart ), "Lecture complete", "Fiches modifiees depuis " + FormatMaj( cDepart ) ) + ;
+                  " : " + hb_ntos( nLus ) + " lue(s), " + hb_ntos( nCand ) + " dossier(s) en etat " + ;
+                  Cfg( "RETRAIT", "VALEURS", "S,Y,Z" ) + iif( s_lSimul, "   [mode SIMULATION : rien ne sera supprime]", "" ) )
+         nPos    := 1
+         oB      := NavigateurRetraits( aListe, @nPos )
+         lRelire := .F.
+         lFond   := .T.
+      ENDIF
+      aBoutons := { "Retirer (" + hb_ntos( nARetirer ) + ")", iif( lTout, "Depuis la derniere fois", "Tout relire" ), ;
+                    "Actualiser", "Retour au menu" }
+
+      DispBegin()
+      IF lFond
+         SetColor( COUL_FOND )
+         CLS
+         @ 0, 0 SAY PadC( "SURVEILLANCES A RETIRER (" + hb_ntos( Len( aListe ) ) + ")  -  MODE " + Upper( NomMode() ), MaxCol() + 1 ) COLOR COUL_TITRE
+         @ 1, 2 SAY Left( cInfo, MaxCol() - 3 ) COLOR iif( "ERREUR" $ cInfo, "GR+/B", COUL_FOND )
+         DispBox( LV_HAUT - 1, 0, LV_BAS + 1, MaxCol(), B_DOUBLE_SINGLE + " ", "W+/B" )
+         IF Empty( aListe )
+            @ LV_HAUT + 2, 4 SAY "Aucune surveillance a retirer."
+         ELSE
+            @ LV_BAS + 2, 24 SAY "Gardee (en jaune) : la societe sert aussi au dossier indique, encore actif."
+         ENDIF
+         aPos := DessineBoutons( aBoutons, LIG_BOUTONS + 1 )
+         IF oB != NIL
+            oB:refreshAll()
+         ENDIF
+         lFond := .F.
+      ENDIF
+      IF oB != NIL
+         oB:forceStable()
+         oB:colorRect( { oB:rowPos, 1, oB:rowPos, oB:colCount }, { 2, 2 } )
+         @ LV_BAS + 2, 2 SAY PadR( "Ligne " + hb_ntos( nPos ) + " / " + hb_ntos( Len( aListe ) ), 20 ) COLOR COUL_FOND
+      ENDIF
+      DispEnd()
+
+      nTouche := Inkey( 0, iif( oB == NIL, INKEY_KEYBOARD + INKEY_LDOWN + HB_INKEY_GTEVENT, HB_INKEY_ALL ) )
+      DO CASE
+      CASE nTouche == HB_K_CLOSE
+         s_lFermer := .T.
+      CASE nTouche == K_ESC .OR. nTouche == K_RBUTTONDOWN
+         lFin := .T.
+      CASE nTouche == K_LBUTTONDOWN .OR. nTouche == K_LDBLCLK
+         IF oB != NIL .AND. LigneSouris( oB, Len( aListe ), @nPos )
+            /* ligne choisie */
+         ELSE
+            SWITCH BoutonClique( aBoutons, aPos, LIG_BOUTONS + 1 )
+            CASE 1
+               IF nARetirer == 0
+                  Attente( "Aucune surveillance a retirer.", "OK" )
+               ELSEIF s_lSimul .OR. Confirme( "Retirer " + hb_ntos( nARetirer ) + " societe(s) de la surveillance Creditsafe (" + ;
+                                              Upper( Cfg( "API", "ENVIRONNEMENT", "SANDBOX" ) ) + ") ?" )
+                  s_lToutRelire := lTout
+                  LanceFonction( "RETIRER" )
+                  s_lToutRelire := .F.
+                  lTout   := .F.
+                  lRelire := .T.
+               ENDIF
+               lFond := .T.
+               EXIT
+            CASE 2
+               lTout   := ! lTout
+               lRelire := .T.
+               EXIT
+            CASE 3
+               lRelire := .T.
+               EXIT
+            CASE 4
+               lFin := .T.
+               EXIT
+            ENDSWITCH
+         ENDIF
+      CASE nTouche == K_MOUSEMOVE
+         IF oB != NIL
+            LigneSouris( oB, Len( aListe ), @nPos )
+         ENDIF
+      CASE oB != NIL .AND. nTouche < 1000 .OR. nTouche == K_MWFORWARD .OR. nTouche == K_MWBACKWARD
+         IF oB != NIL
+            oB:refreshCurrent()
+            oB:applyKey( nTouche )
+         ENDIF
+      ENDCASE
+   ENDDO
+   SetColor( COUL_MENU )
+
+   RETURN
+
+STATIC FUNCTION NavigateurRetraits( aListe, nPos )
+
+   LOCAL oB, oC, aCols, aC, nLibre, bCoul
+
+   IF Empty( aListe )
+      RETURN NIL
+   ENDIF
+   oB := TBrowseNew( LV_HAUT, 1, LV_BAS, MaxCol() - 1 )
+   oB:colorSpec     := COUL_LISTE
+   oB:headSep       := Chr( 205 ) + Chr( 209 ) + Chr( 205 )
+   oB:colSep        := " " + Chr( 179 ) + " "
+   oB:autoLite      := .F.
+   oB:goTopBlock    := {|| nPos := 1 }
+   oB:goBottomBlock := {|| nPos := Len( aListe ) }
+   oB:skipBlock     := {| n | n := Max( 1 - nPos, Min( Len( aListe ) - nPos, n ) ), nPos += n, n }
+   /* conservees (societe partagee) en jaune */
+   bCoul := {|| iif( Empty( aListe[ nPos ][ "PARTAGE" ] ), { 1, 2 }, { 3, 2 } ) }
+   AEval( aListe, {| h | h[ "MAJ_AFF" ] := Left( FormatMaj( h[ "MAJ" ] ), 16 ), ;
+                         h[ "ACTION" ]  := iif( Empty( h[ "PARTAGE" ] ), "A retirer", "Gardee (" + h[ "PARTAGE" ] + ")" ) } )
+
+   IF MaxCol() >= 131
+      aCols := { { LibCA(), "CA", LargeurCA( aListe ) }, { "Debiteur", "NOM_DEB", 18 }, { "Societe surveillee", "CS_NOM", 0 }, ;
+                 { "SIREN", "SIREN", 9 }, { "Portefeuille", "PORTF_NOM", LargeurChamp( aListe, "PORTF_NOM", 12, 20 ) }, ;
+                 { "Etat", "ETAT", 4 }, { "Mise a jour", "MAJ_AFF", 16 }, { "Action", "ACTION", LargeurChamp( aListe, "ACTION", 9, 20 ) } }
+   ELSE
+      aCols := { { LibCA(), "CA", LargeurCA( aListe ) }, { "Societe surveillee", "CS_NOM", 0 }, { "SIREN", "SIREN", 9 }, ;
+                 { "Etat", "ETAT", 4 }, { "Action", "ACTION", LargeurChamp( aListe, "ACTION", 9, 20 ) } }
+   ENDIF
+   nLibre := ( oB:nRight - oB:nLeft + 1 ) - ( Len( aCols ) - 1 ) * 3
+   AEval( aCols, {| a | nLibre -= a[ 3 ] } )
+   FOR EACH aC IN aCols
+      IF aC[ 3 ] == 0
+         aC[ 3 ] := Max( 8, nLibre )
+      ENDIF
+      oC := TBColumnNew( aC[ 1 ], ColonneAV( aListe, @nPos, aC[ 2 ], aC[ 3 ] ) )
+      oC:width      := aC[ 3 ]
+      oC:colorBlock := bCoul
+      oB:addColumn( oC )
+   NEXT
+
+   RETURN oB
+
+/* ==========================================================================
  *  SOCIETES SOUS SURVEILLANCE
  *  Source : Creditsafe (societes de chaque portefeuille PREFIXE_NOM...), completees par le
  *  fichier de suivi (CA, debiteur, date d'ajout) grace a l'identifiant Creditsafe.
@@ -1115,7 +1731,12 @@ STATIC FUNCTION SuiviSurveilles()
    AVERIF->( dbGoTop() )
    DO WHILE ! AVERIF->( Eof() )
       cId := AllTrim( AVERIF->CS_ID )
-      IF AllTrim( AVERIF->MODE ) == "REEL" .AND. ! Empty( cId ) .AND. ;
+      IF AllTrim( AVERIF->MODE ) == "REEL" .AND. ! Empty( cId ) .AND. AllTrim( AVERIF->STATUT ) == "RETIRE"
+         /* retiree depuis : n'est plus sous surveillance */
+         IF hb_HHasKey( hRes, cId )
+            hb_HDel( hRes, cId )
+         ENDIF
+      ELSEIF AllTrim( AVERIF->MODE ) == "REEL" .AND. ! Empty( cId ) .AND. ;
          ( AllTrim( AVERIF->STATUT ) == "AJOUTE" .OR. AllTrim( AVERIF->STATUT ) == "DEJA" )
          hRes[ cId ] := { "PORTF" => ChampSuivi( "PORTF_NOM" ), "CA" => ChampSuivi( "CA" ), "NOM_DEB" => ChampSuivi( "NOM_DEB" ), ;
                           "CS_NOM" => ChampSuivi( "CS_NOM" ), "SIREN" => ChampSuivi( "SIREN" ), "CS_VILLE" => ChampSuivi( "CS_VILLE" ), ;
@@ -1544,13 +2165,13 @@ STATIC FUNCTION NoteSuiviAV( h, cStatut, cMessage )
    SUIVI->DATE_TRT := Date()
    SUIVI->HEURE    := Time()
    FOR EACH k IN { "MODE", "SERIE", "SIREN_ORI", "DEB_RECNO", "CA", "CODERELA", "NOM_DEB", "ADR_DEB", "CP_DEB", "VILLE_DEB", ;
-                   "SIREN", "CS_ID", "CS_NOM", "CS_ADRESSE", "CS_CP", "CS_VILLE", "CS_STATUT", "CS_TYPE", "SCORE", "PORTF_NOM" }
+                   "SIREN", "CS_ID", "CS_NOM", "CS_ADRESSE", "CS_CP", "CS_VILLE", "CS_STATUT", "CS_TYPE", "SCORE", "PORTF_NOM", "PORTF_ID" }
       nPos := SUIVI->( FieldPos( k ) )
       IF nPos > 0 .AND. hb_HHasKey( h, k ) .AND. ValType( h[ k ] ) == ValType( SUIVI->( FieldGet( nPos ) ) )
          SUIVI->( FieldPut( nPos, h[ k ] ) )
       ENDIF
    NEXT
-   SUIVI->METHODE := "NOM"
+   SUIVI->METHODE := iif( cStatut == "RETIRE", "", "NOM" )
    SUIVI->STATUT  := cStatut
    SUIVI->MESSAGE := cMessage
    SUIVI->( dbCommit() )
@@ -1673,6 +2294,7 @@ STATIC PROCEDURE MiseEnSurveillance()
    LOCAL cChSerie := ChampSerie(), nPosSerie
    /* fiches lues et ecartees (avec le motif), au total et pour la serie en cours */
    LOCAL hCpt := { => }, hCptSerie := { => }
+   LOCAL hExclus := NIL
 
    IF ! hb_FileExists( cFicDeb )
       CsLog( "ERREUR : fichier debiteurs introuvable : " + cFicDeb )
@@ -1759,6 +2381,21 @@ STATIC PROCEDURE MiseEnSurveillance()
                   ", lecture de tout le fichier" ) )
    ENDIF
 
+   /* dossiers a ne pas surveiller : etat S / Y / Z dans le fichier des etats ([RETRAIT]) */
+   IF Cfg( "RETRAIT", "EXCLURE_SURVEIL", "1" ) == "1" .AND. ! Empty( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) )
+      hExclus := DossiersExclus()
+      IF hExclus == NIL
+         CsLog( "ERREUR : fichier des etats illisible : " + CheminFichier( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) ) + ;
+                " - mise en surveillance arretee" )
+         DEB->( dbCloseArea() )
+         SUIVI->( dbCloseArea() )
+         RETURN
+      ENDIF
+      CsLog( "Dossiers exclus (etat " + Cfg( "RETRAIT", "VALEURS", "S,Y,Z" ) + " dans " + ;
+             hb_FNameNameExt( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) ) + ") : " + hb_ntos( Len( hExclus ) ) )
+      SELECT DEB
+   ENDIF
+
    /* en simulation on interroge quand meme l'API (lecture seule) mais on ne cree rien */
    IF ! Authentifier()
       DEB->( dbCloseArea() )
@@ -1828,29 +2465,20 @@ STATIC PROCEDURE MiseEnSurveillance()
       ENDIF
 
       cCA   := iif( nPosCA   > 0, AllTrim( ToS( DEB->( FieldGet( nPosCA ) ) ) ), "" )
+      IF hExclus != NIL .AND. hb_HHasKey( hExclus, cCA )
+         /* dossier en etat S / Y / Z : surveillance inutile */
+         Ecart( hCpt, hCptSerie, "ETAT_EXCLU" )
+         DEB->( dbSkip() )
+         LOOP
+      ENDIF
       cRela := iif( nPosRela > 0, AllTrim( ToS( DEB->( FieldGet( nPosRela ) ) ) ), "" )
       cNom  := PremierChamp( aPosNom )
       xSiren := DEB->( FieldGet( nPosSiren ) )
 
       /* Groupe (portefeuille) : [PORTEFEUILLE] CHAMP_GROUPE (en mode SC : champ DATE -> un portefeuille
          par mois, AAAA-MM), sinon 2 premieres lettres de CA, sinon de CODERELA */
-      DO CASE
-      CASE nPosGroupe > 0
-         cSerie := ValeurGroupe( DEB->( FieldGet( nPosGroupe ) ) )
-         cSerie := Upper( PadR( iif( Empty( cSerie ), cSerieDef, cSerie ), nLongGroupe ) )
-      CASE ! Empty( cCA )
-         cSerie := Upper( PadR( cCA, nLongGroupe ) )
-      CASE ! Empty( cRela )
-         cSerie := Upper( PadR( cRela, nLongGroupe ) )
-      OTHERWISE
-         cSerie := Upper( PadR( cSerieDef, nLongGroupe ) )
-      ENDCASE
-
-      IF nPosSiren > 0
-         cSirenOri := iif( HB_ISNUMERIC( xSiren ), iif( xSiren == 0, "", iif( xSiren < 1000000000, StrZero( xSiren, 9 ), StrZero( xSiren, 14 ) ) ), AllTrim( ToS( xSiren ) ) )
-      ELSE
-         cSirenOri := ""
-      ENDIF
+      cSerie    := GroupeFiche( nPosGroupe, cCA, cRela, cSerieDef, nLongGroupe )
+      cSirenOri := iif( nPosSiren > 0, SirenTexte( xSiren ), "" )
       cSiren := NormaliseSiren( cSirenOri )
       cAdr   := ValeurChamps( aPosAdr )
       cCP    := ValeurChamps( aPosCP )
@@ -1869,7 +2497,7 @@ STATIC PROCEDURE MiseEnSurveillance()
          lNom   := .T.
          cSiren := ""
          /* cle de rapprochement stable : nom + CP + ville (une correction d'adresse relance la recherche) */
-         cSirenOri := "N:" + Left( hb_MD5( Upper( cNom ) + "|" + Chiffres( cCP ) + "|" + Upper( cVille ) ), 18 )
+         cSirenOri := CleNom( cNom, cCP, cVille )
       ENDIF
       cCle := cSerie + "|" + cSirenOri
 
@@ -3199,13 +3827,17 @@ STATIC FUNCTION DejaTraite( cSerie, cSirenOri, lNom )
    LOCAL cCle := PadR( cSerie, Len( SUIVI->SERIE ) ) + PadR( cSirenOri, Len( SUIVI->SIREN_ORI ) ), lDeja := .F.
    LOCAL aFinis := iif( lNom, { "AJOUTE", "DEJA", "INVALIDE", "INTROUVABLE", "A_VERIFIER", "REJETE" }, { "AJOUTE", "DEJA", "INVALIDE" } )
 
+   /* lignes de la cle dans l'ordre d'ecriture : la derniere qui compte decide
+      (une ligne RETIRE, retrait de la surveillance, permet un nouvel ajout) */
    SUIVI->( ordSetFocus( "CLE" ) )
    SUIVI->( dbSeek( cCle ) )
    DO WHILE ! SUIVI->( Eof() ) .AND. SUIVI->SERIE + SUIVI->SIREN_ORI == cCle
-      IF AllTrim( SUIVI->MODE ) == "REEL" .AND. ;
-         AScan( aFinis, AllTrim( SUIVI->STATUT ) ) > 0
-         lDeja := .T.
-         EXIT
+      IF AllTrim( SUIVI->MODE ) == "REEL"
+         IF AScan( aFinis, AllTrim( SUIVI->STATUT ) ) > 0
+            lDeja := .T.
+         ELSEIF AllTrim( SUIVI->STATUT ) == "RETIRE"
+            lDeja := .F.
+         ENDIF
       ENDIF
       SUIVI->( dbSkip() )
    ENDDO
@@ -3448,6 +4080,34 @@ STATIC FUNCTION LargeurCA( aListe )
    RETURN Min( 12, n )
 
 /* Valeur du groupe (portefeuille) : un champ date donne le mois (AAAA-MM), sinon le texte du champ */
+/* Groupe (portefeuille) d'une fiche : [PORTEFEUILLE] CHAMP_GROUPE (en mode SC : champ DATE -> un
+   portefeuille par mois, AAAA-MM), sinon debut du CA, sinon de CODERELA, sinon groupe par defaut */
+STATIC FUNCTION GroupeFiche( nPosGroupe, cCA, cRela, cSerieDef, nLongGroupe )
+
+   LOCAL cSerie
+
+   DO CASE
+   CASE nPosGroupe > 0
+      cSerie := ValeurGroupe( DEB->( FieldGet( nPosGroupe ) ) )
+      cSerie := Upper( PadR( iif( Empty( cSerie ), cSerieDef, cSerie ), nLongGroupe ) )
+   CASE ! Empty( cCA )
+      cSerie := Upper( PadR( cCA, nLongGroupe ) )
+   CASE ! Empty( cRela )
+      cSerie := Upper( PadR( cRela, nLongGroupe ) )
+   OTHERWISE
+      cSerie := Upper( PadR( cSerieDef, nLongGroupe ) )
+   ENDCASE
+
+   RETURN cSerie
+
+/* SIREN (ou SIRET) tel que lu dans le fichier des debiteurs, en texte */
+STATIC FUNCTION SirenTexte( xSiren )
+   RETURN iif( HB_ISNUMERIC( xSiren ), iif( xSiren == 0, "", iif( xSiren < 1000000000, StrZero( xSiren, 9 ), StrZero( xSiren, 14 ) ) ), AllTrim( ToS( xSiren ) ) )
+
+/* Cle de rapprochement d'un debiteur sans SIREN : nom + CP + ville (une correction d'adresse relance la recherche) */
+STATIC FUNCTION CleNom( cNom, cCP, cVille )
+   RETURN "N:" + Left( hb_MD5( Upper( cNom ) + "|" + Chiffres( cCP ) + "|" + Upper( cVille ) ), 18 )
+
 STATIC FUNCTION ValeurGroupe( xVal )
 
    IF HB_ISDATE( xVal )
@@ -3542,7 +4202,8 @@ STATIC PROCEDURE LigneCompteurs( hCpt, cFiltre )
       { "SANS_SIREN_SANS_NOM",        "Ecartees : sans SIREN et sans nom" }, ;
       { "SANS_SIREN_SANS_CP_VILLE",   "Ecartees : sans SIREN, ni code postal ni ville" }, ;
       { "SANS_SIREN_PAR_NOM_INACTIF", "Ecartees : sans SIREN (recherche par nom desactivee)" }, ;
-      { "DEJA_TRAITE",                "Ecartees : deja traitees (ou en double)" } }
+      { "DEJA_TRAITE",                "Ecartees : deja traitees (ou en double)" }, ;
+      { "ETAT_EXCLU",                 "Ecartees : dossier en etat " + Cfg( "RETRAIT", "VALEURS", "S,Y,Z" ) + " (surveillance inutile)" } }
    LOCAL a
 
    FOR EACH a IN aMotifs
@@ -3579,6 +4240,20 @@ STATIC PROCEDURE DebutSerie( cSerie, nPosCA )
    RETURN
 
 /* Positions des champs "ADR1+ADR2" (ou "ADR1,ADR2") dans l'alias DEB */
+/* Comme PosChamps, sans message pour les champs absents */
+STATIC FUNCTION PosChampsMuet( cListe )
+
+   LOCAL aPos := {}, cCh
+
+   FOR EACH cCh IN hb_ATokens( StrTran( cListe, ",", "+" ), "+" )
+      cCh := AllTrim( cCh )
+      IF ! Empty( cCh ) .AND. DEB->( FieldPos( cCh ) ) > 0
+         AAdd( aPos, DEB->( FieldPos( cCh ) ) )
+      ENDIF
+   NEXT
+
+   RETURN aPos
+
 STATIC FUNCTION PosChamps( cListe, cFic )
 
    LOCAL aPos := {}, cCh, nPos
@@ -3819,6 +4494,14 @@ STATIC FUNCTION IniParDefaut( lSC )
       "EMAILS=" + CRLF + ;
       "PORTEFEUILLE_MODELE_REGLES=" + CRLF + ;
       "PAYS_REGLES=FR" + CRLF + CRLF + ;
+      "[RETRAIT]" + CRLF + ;
+      "FICHIER_ETATS=" + iif( lSC, "C:\Deparcom\SCDEB2.DBF", "" ) + CRLF + ;
+      "CHAMP_CLE=NUMERODOSS" + CRLF + ;
+      "CHAMP_ETAT=ETAT" + CRLF + ;
+      "VALEURS=S,Y,Z" + CRLF + ;
+      "CHAMP_MAJ=UPDATED_AT" + CRLF + ;
+      "TAG_MAJ=" + CRLF + ;
+      "EXCLURE_SURVEIL=1" + CRLF + CRLF + ;
       "[ALERTES]" + CRLF + ;
       "JOURS=30" + CRLF + ;
       "SEULEMENT_NON_TRAITEES=1" + CRLF + ;
