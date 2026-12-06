@@ -210,7 +210,7 @@ STATIC PROCEDURE Execute( cMode )
 
 STATIC PROCEDURE MenuPrincipal()
 
-   LOCAL nChoix := 1, lFin := .F., aItems
+   LOCAL nChoix := 1, lFin := .F., aItems, lRetrait
 
    OuvreFenetre()
    Set( _SET_EVENTMASK, HB_INKEY_ALL )
@@ -222,62 +222,49 @@ STATIC PROCEDURE MenuPrincipal()
    DO WHILE ! lFin .AND. ! s_lFermer
       CLS
       EnteteMenu()
-      aItems := { "1. Tester la connexion Creditsafe", ;
-                  "2. Series a traiter", ;
-                  "3. Mettre en surveillance les debiteurs", ;
-                  "4. Recuperer les alertes", ;
-                  "5. Bilan du fichier de suivi", ;
-                  "6. Debiteurs a verifier (A_VERIFIER)", ;
-                  "7. Societes sous surveillance", ;
-                  "R. Retirer les surveillances inutiles (etat " + Cfg( "RETRAIT", "VALEURS", "S,Y,Z" ) + ")", ;
-                  "8. Passer en mode " + iif( s_lSimul, "REEL", "SIMULATION" ), ;
-                  "9. Nombre maximum de debiteurs a traiter", ;
-                  "M. Changer de mode (passer en " + iif( Upper( NomMode() ) == "SC", "11bis", "SC" ) + ")", ;
-                  "P. Modifier les parametres (Bloc-notes)", ;
+      lRetrait := ! Empty( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) )
+      aItems := { "1. Series a traiter", ;
+                  "2. Mettre en surveillance les debiteurs", ;
+                  "3. Recuperer les alertes", ;
+                  "4. Retirer les surveillances inutiles " + ;
+                     iif( lRetrait, "(etat " + Cfg( "RETRAIT", "VALEURS", "S,Y,Z" ) + ")", "(mode SC)" ), ;
+                  "5. Debiteurs a verifier (A_VERIFIER)", ;
+                  "6. Societes sous surveillance", ;
+                  "7. Bilan du fichier de suivi", ;
                   "J. Consulter le journal (Bloc-notes)", ;
+                  "C. Configuration...", ;
                   "0. Quitter" }
-      @ 11 + Len( aItems ) + 1, Int( ( MaxCol() - 51 ) / 2 ) SAY "Clic sur un choix, ou fleches + Entree, ou chiffre / lettre."
-      nChoix := ChoixMenu( aItems, 11, Int( ( MaxCol() - 51 ) / 2 ), 52, nChoix )
+      AideMenu( Len( aItems ) )
+      nChoix := ChoixMenu( aItems, 11, Int( ( MaxCol() - 51 ) / 2 ), 52, nChoix, ;
+                           { .T., .T., .T., lRetrait, .T., .T., .T., .T., .T., .T. } )
 
       DO CASE
-      CASE nChoix == 0 .OR. nChoix == 14 .OR. s_lFermer
+      CASE nChoix == 0 .OR. nChoix == 10 .OR. s_lFermer
          lFin := .T.
          nChoix := 1
       CASE nChoix == 1
-         LanceFonction( "TEST" )
-      CASE nChoix == 2
          SaisieSeries()
-      CASE nChoix == 3
+      CASE nChoix == 2
          IF s_lSimul .OR. Confirme( "Mode REEL" + iif( "SANDBOX" $ Upper( s_cBaseUrl ), " (sandbox)", " sur LIVE" ) + ;
+                                    ", series : " + iif( Empty( Cfg( "SELECTION", "SERIES", "" ) ), "toutes", Cfg( "SELECTION", "SERIES", "" ) ) + ;
+                                    ", maximum : " + iif( Val( Cfg( "GENERAL", "MAX_DEBITEURS", "0" ) ) > 0, Cfg( "GENERAL", "MAX_DEBITEURS", "0" ), "sans limite" ) + ;
                                     " : les societes seront ajoutees. Continuer ?" )
             LanceFonction( "SURVEIL" )
          ENDIF
-      CASE nChoix == 4
+      CASE nChoix == 3
          LanceFonction( "ALERTES" )
-      CASE nChoix == 5
-         BilanSuivi()
-      CASE nChoix == 6
-         ListeAVerifier()
-      CASE nChoix == 7
-         ListeSurveillance()
-      CASE nChoix == 8
+      CASE nChoix == 4
          ListeRetraits()
-      CASE nChoix == 9
-         IF s_lSimul
-            IF Confirme( "Passer en mode REEL (les societes seront vraiment ajoutees) ?" )
-               CfgSession( "GENERAL", "SIMULATION", "0" )
-            ENDIF
-         ELSE
-            CfgSession( "GENERAL", "SIMULATION", "1" )
-         ENDIF
-      CASE nChoix == 10
-         SaisieMaxDebiteurs()
-      CASE nChoix == 11
-         ChangeMode()
-      CASE nChoix == 12
-         ModifieParametres()
-      CASE nChoix == 13
+      CASE nChoix == 5
+         ListeAVerifier()
+      CASE nChoix == 6
+         ListeSurveillance()
+      CASE nChoix == 7
+         BilanSuivi()
+      CASE nChoix == 8
          OuvreBlocNotes( CheminTravail( Cfg( "GENERAL", "FICHIER_LOG", "creditsafe.log" ) ) )
+      CASE nChoix == 9
+         MenuConfiguration()
       ENDCASE
    ENDDO
    SetColor( "W/N" )
@@ -286,17 +273,72 @@ STATIC PROCEDURE MenuPrincipal()
 
    RETURN
 
+/* Sous-menu Configuration : reglages de la session, test, parametres, changement de mode */
+STATIC PROCEDURE MenuConfiguration()
+
+   LOCAL nChoix := 1, lFin := .F., aItems
+
+   DO WHILE ! lFin .AND. ! s_lFermer
+      CLS
+      EnteteMenu()
+      @ 10, Int( ( MaxCol() - 51 ) / 2 ) SAY PadC( "CONFIGURATION", 52 ) COLOR "N/W"
+      aItems := { "1. Passer en mode " + iif( s_lSimul, "REEL", "SIMULATION" ), ;
+                  "2. Nombre maximum de debiteurs a traiter", ;
+                  "3. Tester la connexion Creditsafe", ;
+                  "4. Modifier les parametres (Bloc-notes)", ;
+                  "M. Changer de mode (passer en " + iif( Upper( NomMode() ) == "SC", "11bis", "SC" ) + ")", ;
+                  "0. Retour au menu principal" }
+      AideMenu( Len( aItems ) )
+      nChoix := ChoixMenu( aItems, 11, Int( ( MaxCol() - 51 ) / 2 ), 52, nChoix )
+
+      DO CASE
+      CASE nChoix == 0 .OR. nChoix == 6 .OR. s_lFermer
+         lFin := .T.
+      CASE nChoix == 1
+         IF s_lSimul
+            IF Confirme( "Passer en mode REEL (les societes seront vraiment ajoutees) ?" )
+               CfgSession( "GENERAL", "SIMULATION", "0" )
+            ENDIF
+         ELSE
+            CfgSession( "GENERAL", "SIMULATION", "1" )
+         ENDIF
+      CASE nChoix == 2
+         SaisieMaxDebiteurs()
+      CASE nChoix == 3
+         LanceFonction( "TEST" )
+      CASE nChoix == 4
+         ModifieParametres()
+      CASE nChoix == 5
+         ChangeMode()
+         lFin := .T.            /* retour au menu principal du nouveau mode */
+      ENDCASE
+   ENDDO
+
+   RETURN
+
+STATIC PROCEDURE AideMenu( nNb )
+
+   @ 11 + nNb + 1, Int( ( MaxCol() - 51 ) / 2 ) SAY "Clic sur un choix, ou fleches + Entree, ou chiffre / lettre."
+
+   RETURN
+
 /* Liste de choix : clic gauche (ou survol pour se placer), fleches + Entree, ou premier caractere.
-   Renvoie le numero du choix, 0 si Echap ou clic droit. */
-STATIC FUNCTION ChoixMenu( aItems, nLig, nCol, nLarg, nChoix )
+   aActif : choix utilisables (les autres sont grises et ignores). Renvoie le numero du choix, 0 si Echap ou clic droit. */
+STATIC FUNCTION ChoixMenu( aItems, nLig, nCol, nLarg, nChoix, aActif )
 
    LOCAL nNb := Len( aItems ), nTouche, i, nAff := -1, cCar
+   LOCAL bActif := {| n | aActif == NIL .OR. n > Len( aActif ) .OR. aActif[ n ] }
+
+   IF ! Eval( bActif, nChoix )
+      nChoix := AScan( aItems, {| c, n | HB_SYMBOL_UNUSED( c ), Eval( bActif, n ) } )
+   ENDIF
 
    DO WHILE .T.
       IF nAff != nChoix
          DispBegin()
          FOR i := 1 TO nNb
-            @ nLig + i - 1, nCol SAY PadR( " " + aItems[ i ], nLarg ) COLOR iif( i == nChoix, COUL_CHOIX, "W+/B" )
+            @ nLig + i - 1, nCol SAY PadR( " " + aItems[ i ], nLarg ) ;
+              COLOR iif( i == nChoix, COUL_CHOIX, iif( Eval( bActif, i ), "W+/B", "N+/B" ) )
          NEXT
          DispEnd()
          nAff := nChoix
@@ -305,7 +347,7 @@ STATIC FUNCTION ChoixMenu( aItems, nLig, nCol, nLarg, nChoix )
       DO CASE
       CASE nTouche == K_MOUSEMOVE .OR. nTouche == K_LBUTTONDOWN .OR. nTouche == K_LDBLCLK
          i := MRow() - nLig + 1
-         IF i >= 1 .AND. i <= nNb .AND. MCol() >= nCol .AND. MCol() < nCol + nLarg
+         IF i >= 1 .AND. i <= nNb .AND. MCol() >= nCol .AND. MCol() < nCol + nLarg .AND. Eval( bActif, i )
             nChoix := i
             IF nTouche != K_MOUSEMOVE
                RETURN nChoix
@@ -317,11 +359,15 @@ STATIC FUNCTION ChoixMenu( aItems, nLig, nCol, nLarg, nChoix )
       CASE nTouche == K_RBUTTONDOWN .OR. nTouche == K_ESC
          RETURN 0
       CASE nTouche == K_UP
-         nChoix := iif( nChoix > 1, nChoix - 1, nNb )
+         i := nChoix
+         DO WHILE ( nChoix := iif( nChoix > 1, nChoix - 1, nNb ) ) != i .AND. ! Eval( bActif, nChoix )
+         ENDDO
       CASE nTouche == K_DOWN
-         nChoix := iif( nChoix < nNb, nChoix + 1, 1 )
+         i := nChoix
+         DO WHILE ( nChoix := iif( nChoix < nNb, nChoix + 1, 1 ) ) != i .AND. ! Eval( bActif, nChoix )
+         ENDDO
       CASE nTouche == K_HOME
-         nChoix := 1
+         nChoix := AScan( aItems, {| c, n | HB_SYMBOL_UNUSED( c ), Eval( bActif, n ) } )
       CASE nTouche == K_END
          nChoix := nNb
       CASE nTouche == K_ENTER
@@ -329,7 +375,7 @@ STATIC FUNCTION ChoixMenu( aItems, nLig, nCol, nLarg, nChoix )
       CASE nTouche >= 32 .AND. nTouche <= 255
          cCar := Upper( Chr( nTouche ) )
          i := AScan( aItems, {| c | Upper( Left( c, 1 ) ) == cCar } )
-         IF i > 0
+         IF i > 0 .AND. Eval( bActif, i )
             RETURN i
          ENDIF
       ENDCASE
