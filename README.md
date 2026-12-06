@@ -382,6 +382,4 @@ sont donc à vérifier avec `SIMULATION=0`, `ENVIRONNEMENT=SANDBOX` et `MAX_DEBI
   plusieurs variantes, mais il faut contrôler `CsSuivi.dbf` et `CsAlertes.dbf` ;
 * la numérotation des pages (à partir de 0 ou de 1). Le programme ne crée pas de doublons dans les deux cas ;
 * le format attendu par le `PUT` des règles d'alerte (copie depuis le modèle) ;
-* le nombre de sociétés que votre contrat autorise en surveillance ;
-* la requête de retrait d'une société d'un portefeuille (`DELETE /monitoring/portfolios/{id}/companies/{id}`) :
-  lancer d'abord `creditsafe RETIRER SC` en simulation, puis en réel sur un petit nombre de dossiers.
+* le nombre de sociétés que votre contrat autorise en surveillance.
