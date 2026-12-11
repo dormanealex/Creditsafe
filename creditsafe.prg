@@ -55,6 +55,8 @@ STATIC s_lFermer   := .F.      /* clic sur la croix de la fenetre */
 STATIC s_lSeriesArg := .F.     /* series donnees sur la ligne de commande (prioritaires) */
 STATIC s_cMarqueSeries := ""   /* origine des series affichee dans le menu (derniere serie traitee) */
 STATIC s_lToutRelire := .F.    /* RETIRER : relire tout le fichier des etats (argument TOUT, bouton du menu) */
+STATIC s_hEtatsRec := NIL      /* SURVEIL : dossier -> enregistrement du fichier des etats (date de surveillance) */
+STATIC s_cEtatsKo  := ""       /* SURVEIL : fichier des etats inutilisable pour la date de surveillance (motif) */
 
 /* -------------------------------------------------------------------------- */
 
@@ -183,6 +185,7 @@ STATIC PROCEDURE Execute( cMode )
    DO CASE
    CASE cMode == "SURVEIL"
       MiseEnSurveillance()
+      FermeEtatsMaj()
    CASE cMode == "ALERTES"
       RecupereAlertes()
    CASE cMode == "TEST"
@@ -1353,6 +1356,107 @@ STATIC FUNCTION DossiersDebiteurs( hExclus, hCand, hCleDe, cErr )
 
    RETURN hRes
 
+/* SURVEIL : ecrit la date du jour dans le champ [RETRAIT] CHAMP_DATE_SURVEIL (AUDIENCE) du dossier, dans
+   le fichier des etats (SCDEB2). Le fichier est ouvert en partage (lecture / ecriture) a la premiere
+   ecriture, et ferme a la fin de SURVEIL (FermeEtatsMaj). Renvoie un texte pour le journal. */
+STATIC FUNCTION NoteDateSurveil( cCA, hStat )
+
+   LOCAL cChamp := Cfg( "RETRAIT", "CHAMP_DATE_SURVEIL", "" ), cFic, nArea := Select(), nPos, nPosCle
+   LOCAL nRec, xAncien, lOk := .T., lVerrou := .F., i, cRes
+
+   IF Empty( cChamp ) .OR. Empty( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) ) .OR. s_lSimul .OR. Empty( cCA )
+      RETURN ""
+   ENDIF
+   IF ! Empty( s_cEtatsKo )
+      RETURN "  [" + cChamp + " non mis a jour]"
+   ENDIF
+   IF s_hEtatsRec == NIL
+      /* premiere ecriture : ouverture partagee et table dossier -> enregistrement */
+      cFic := CheminDonnees( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) )
+      BEGIN SEQUENCE WITH {| e | Break( e ) }
+         dbUseArea( .T., "SIXCDX", cFic, "ETATSMAJ", .T., .F., CdpDbf() )
+      RECOVER
+         lOk := .F.
+      END SEQUENCE
+      IF ! lOk
+         s_cEtatsKo := "impossible d'ouvrir " + cFic + " en ecriture"
+      ELSE
+         nPos    := ETATSMAJ->( FieldPos( cChamp ) )
+         nPosCle := ETATSMAJ->( FieldPos( Cfg( "RETRAIT", "CHAMP_CLE", "NUMERODOSS" ) ) )
+         IF nPos == 0 .OR. nPosCle == 0
+            s_cEtatsKo := "champ " + iif( nPos == 0, cChamp, Cfg( "RETRAIT", "CHAMP_CLE", "NUMERODOSS" ) ) + " absent de " + cFic
+            ETATSMAJ->( dbCloseArea() )
+         ELSE
+            s_hEtatsRec := { => }
+            ETATSMAJ->( ordSetFocus( 0 ) )
+            ETATSMAJ->( dbGoTop() )
+            DO WHILE ! ETATSMAJ->( Eof() )
+               s_hEtatsRec[ AllTrim( ToS( ETATSMAJ->( FieldGet( nPosCle ) ) ) ) ] := ETATSMAJ->( RecNo() )
+               ETATSMAJ->( dbSkip() )
+            ENDDO
+         ENDIF
+      ENDIF
+      dbSelectArea( nArea )
+      IF ! Empty( s_cEtatsKo )
+         CsLog( "ATTENTION : date de surveillance (" + cChamp + ") non enregistree : " + s_cEtatsKo )
+         RETURN "  [" + cChamp + " non mis a jour]"
+      ENDIF
+   ENDIF
+
+   nRec := hb_HGetDef( s_hEtatsRec, cCA, 0 )
+   IF nRec == 0
+      Compte( hStat, cChamp + " ABSENT" )
+      RETURN "  [dossier absent de " + hb_FNameNameExt( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) ) + "]"
+   ENDIF
+   nPos    := ETATSMAJ->( FieldPos( cChamp ) )
+   nPosCle := ETATSMAJ->( FieldPos( Cfg( "RETRAIT", "CHAMP_CLE", "NUMERODOSS" ) ) )
+   ETATSMAJ->( dbGoto( nRec ) )
+   IF ! AllTrim( ToS( ETATSMAJ->( FieldGet( nPosCle ) ) ) ) == cCA
+      Compte( hStat, cChamp + " ERREUR" )
+      RETURN "  [" + cChamp + " non mis a jour : fiche deplacee]"
+   ENDIF
+   /* la fiche peut etre verrouillee un instant par Deparcom : quelques essais */
+   FOR i := 1 TO 5
+      IF ETATSMAJ->( dbRLock( nRec ) )
+         lVerrou := .T.
+         EXIT
+      ENDIF
+      hb_idleSleep( 0.5 )
+   NEXT
+   IF ! lVerrou
+      Compte( hStat, cChamp + " ERREUR" )
+      RETURN "  [" + cChamp + " non mis a jour : fiche verrouillee]"
+   ENDIF
+   xAncien := ETATSMAJ->( FieldGet( nPos ) )
+   DO CASE
+   CASE ValType( xAncien ) == "D"
+      ETATSMAJ->( FieldPut( nPos, Date() ) )
+   CASE ValType( xAncien ) == "C"
+      ETATSMAJ->( FieldPut( nPos, DToC( Date() ) ) )
+   OTHERWISE
+      ETATSMAJ->( dbRUnlock( nRec ) )
+      Compte( hStat, cChamp + " ERREUR" )
+      RETURN "  [" + cChamp + " non mis a jour : type de champ " + ValType( xAncien ) + "]"
+   ENDCASE
+   ETATSMAJ->( dbCommit() )
+   ETATSMAJ->( dbRUnlock( nRec ) )
+   Compte( hStat, cChamp + " MAJ" )
+   cRes := "  [" + cChamp + " = " + DToC( Date() ) + ;
+           iif( Empty( xAncien ), "", ", avant " + iif( ValType( xAncien ) == "D", DToC( xAncien ), AllTrim( xAncien ) ) ) + "]"
+
+   RETURN cRes
+
+STATIC PROCEDURE FermeEtatsMaj()
+
+   IF Select( "ETATSMAJ" ) > 0
+      ETATSMAJ->( dbCommit() )
+      ETATSMAJ->( dbCloseArea() )
+   ENDIF
+   s_hEtatsRec := NIL
+   s_cEtatsKo  := ""
+
+   RETURN
+
 /* Fonction RETIRER (ligne de commande ou menu) */
 STATIC PROCEDURE RetireSurveillances()
 
@@ -2366,7 +2470,7 @@ STATIC PROCEDURE MiseEnSurveillance()
    LOCAL cChSerie := ChampSerie(), nPosSerie
    /* fiches lues et ecartees (avec le motif), au total et pour la serie en cours */
    LOCAL hCpt := { => }, hCptSerie := { => }
-   LOCAL hExclus := NIL
+   LOCAL hExclus := NIL, cDateSurv
 
    IF ! hb_FileExists( cFicDeb )
       CsLog( "ERREUR : fichier debiteurs introuvable : " + cFicDeb )
@@ -2629,9 +2733,14 @@ STATIC PROCEDURE MiseEnSurveillance()
 
       EcritSuivi( hRes )
       Compte( hStat, hRes[ "STATUT" ] )
+      /* dossier sous surveillance : date du jour dans le fichier des etats ([RETRAIT] CHAMP_DATE_SURVEIL) */
+      cDateSurv := ""
+      IF hRes[ "STATUT" ] == "AJOUTE" .OR. hRes[ "STATUT" ] == "DEJA"
+         cDateSurv := NoteDateSurveil( cCA, hStat )
+      ENDIF
       CsLog( PadR( cSerie, Max( 3, Len( cSerie ) + 1 ) ) + PadR( hRes[ "SIREN" ], 9 ) + iif( lNom, "* ", "  " ) + PadR( hRes[ "STATUT" ], 10 ) + " " + ;
            Left( hb_HGetDef( hRes, "CS_NOM", cNom ), 40 ) + "  -> " + cPortNom + ;
-           iif( Empty( hRes[ "MESSAGE" ] ), "", "  (" + hRes[ "MESSAGE" ] + ")" ) )
+           iif( Empty( hRes[ "MESSAGE" ] ), "", "  (" + hRes[ "MESSAGE" ] + ")" ) + cDateSurv )
 
       nTraites++
       IF nMax > 0 .AND. nTraites >= nMax
@@ -2654,7 +2763,7 @@ STATIC PROCEDURE MiseEnSurveillance()
    CsLog( "Bilan :" )
    LigneCompteurs( hCpt, cFiltre )
    FOR EACH k IN hb_HKeys( hStat )
-      CsLog( "   " + PadR( k, 12 ) + Str( hStat[ k ], 7 ) )
+      CsLog( "   " + PadR( k, 16 ) + Str( hStat[ k ], 7 ) )
    NEXT
    IF hb_HGetDef( hCpt, "LUES", 0 ) > 0 .AND. Empty( hStat )
       CsLog( "   Aucun debiteur transmis a Creditsafe : toutes les fiches lues ont ete ecartees (voir ci-dessus)." )
@@ -4730,7 +4839,8 @@ STATIC FUNCTION IniParDefaut( lSC )
       "VALEURS=S,Y,Z" + CRLF + ;
       "CHAMP_MAJ=UPDATED_AT" + CRLF + ;
       "TAG_MAJ=" + CRLF + ;
-      "EXCLURE_SURVEIL=1" + CRLF + CRLF + ;
+      "EXCLURE_SURVEIL=1" + CRLF + ;
+      "CHAMP_DATE_SURVEIL=" + iif( lSC, "AUDIENCE", "" ) + CRLF + CRLF + ;
       "[ALERTES]" + CRLF + ;
       "JOURS=30" + CRLF + ;
       "SEULEMENT_NON_TRAITEES=1" + CRLF + ;

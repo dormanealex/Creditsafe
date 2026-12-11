@@ -296,6 +296,16 @@ Paramètres (`SCcreditsafe.ini`, section `[RETRAIT]`) :
 | `CHAMP_MAJ` | `UPDATED_AT` | date de mise à jour, pour la reprise |
 | `TAG_MAJ` | vide | tag d'index sur `UPDATED_AT` (vide = recherche automatique) |
 | `EXCLURE_SURVEIL` | `1` | 1 = `SURVEIL` écarte aussi ces dossiers |
+| `CHAMP_DATE_SURVEIL` | `AUDIENCE` | reçoit la date du jour quand le dossier est mis en surveillance (vide = aucune mise à jour) |
+
+**Date de mise en surveillance** : en mode réel, quand `SURVEIL` met une société en surveillance pour un dossier
+(statut `AJOUTE`, ou `DEJA` si Creditsafe la surveillait déjà), le champ `AUDIENCE` de ce dossier dans `SCDEB2.DBF`
+reçoit la date du jour. `SCDEB2` est ouvert en partage ; seule la fiche du dossier est verrouillée, le temps de
+l'écriture, et `UPDATED_AT` n'est pas modifié. Le journal indique la date écrite et l'ancienne valeur
+(`[AUDIENCE = 11/12/2026, avant 15/01/2026]`), et le bilan compte les mises à jour. Si la fiche est verrouillée
+par un autre programme (5 essais), si le dossier est absent de `SCDEB2` ou si le fichier ne peut pas être ouvert en
+écriture, la surveillance est quand même faite et le journal le signale ; la date n'est pas réécrite au passage
+suivant. Rien n'est écrit en simulation.
 
 ## Interrompre un traitement en cours
 
