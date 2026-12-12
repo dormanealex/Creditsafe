@@ -304,8 +304,14 @@ reçoit la date du jour. `SCDEB2` est ouvert en partage ; seule la fiche du doss
 l'écriture, et `UPDATED_AT` n'est pas modifié. Le journal indique la date écrite et l'ancienne valeur
 (`[AUDIENCE = 11/12/2026, avant 15/01/2026]`), et le bilan compte les mises à jour. Si la fiche est verrouillée
 par un autre programme (5 essais), si le dossier est absent de `SCDEB2` ou si le fichier ne peut pas être ouvert en
-écriture, la surveillance est quand même faite et le journal le signale ; la date n'est pas réécrite au passage
-suivant. Rien n'est écrit en simulation.
+écriture, la surveillance est quand même faite et le journal le signale. Rien n'est écrit en simulation.
+
+* **Doublons** : un dossier du même mois avec le même SIREN qu'un dossier mis en surveillance (même société, une
+  seule surveillance) reçoit lui aussi la date du jour (ligne `DOUBLE` dans le journal).
+* **Rattrapage** : à chaque passage, un dossier déjà sous surveillance dont `AUDIENCE` est **vide** est complété :
+  avec la date de la ligne `AJOUTE` / `DEJA` du suivi pour le dossier lui-même (ligne `SURVEILLE`, utile après une
+  fiche verrouillée ou pour les surveillances faites avant cette version), avec la date du jour pour un doublon
+  arrivé depuis. Un champ déjà renseigné n'est pas modifié par ce rattrapage.
 
 ## Interrompre un traitement en cours
 

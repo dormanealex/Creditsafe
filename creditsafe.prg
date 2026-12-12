@@ -1359,13 +1359,18 @@ STATIC FUNCTION DossiersDebiteurs( hExclus, hCand, hCleDe, cErr )
 /* SURVEIL : ecrit la date du jour dans le champ [RETRAIT] CHAMP_DATE_SURVEIL (AUDIENCE) du dossier, dans
    le fichier des etats (SCDEB2). Le fichier est ouvert en partage (lecture / ecriture) a la premiere
    ecriture, et ferme a la fin de SURVEIL (FermeEtatsMaj). Renvoie un texte pour le journal. */
-STATIC FUNCTION NoteDateSurveil( cCA, hStat )
+STATIC FUNCTION NoteDateSurveil( cCA, hStat, dDate, lSiVide )
 
    LOCAL cChamp := Cfg( "RETRAIT", "CHAMP_DATE_SURVEIL", "" ), cFic, nArea := Select(), nPos, nPosCle
    LOCAL nRec, xAncien, lOk := .T., lVerrou := .F., i, cRes
 
-   IF Empty( cChamp ) .OR. Empty( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) ) .OR. s_lSimul .OR. Empty( cCA )
+   hb_default( @dDate, Date() )
+   hb_default( @lSiVide, .F. )
+   IF Empty( cChamp ) .OR. Empty( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) ) .OR. s_lSimul .OR. Empty( cCA ) .OR. Empty( dDate )
       RETURN ""
+   ENDIF
+   IF ! Empty( s_cEtatsKo ) .AND. lSiVide
+      RETURN ""                    /* rattrapage : erreur deja signalee une fois */
    ENDIF
    IF ! Empty( s_cEtatsKo )
       RETURN "  [" + cChamp + " non mis a jour]"
@@ -1404,6 +1409,9 @@ STATIC FUNCTION NoteDateSurveil( cCA, hStat )
    ENDIF
 
    nRec := hb_HGetDef( s_hEtatsRec, cCA, 0 )
+   IF nRec == 0 .AND. lSiVide
+      RETURN ""
+   ENDIF
    IF nRec == 0
       Compte( hStat, cChamp + " ABSENT" )
       RETURN "  [dossier absent de " + hb_FNameNameExt( Cfg( "RETRAIT", "FICHIER_ETATS", "" ) ) + "]"
@@ -1411,6 +1419,9 @@ STATIC FUNCTION NoteDateSurveil( cCA, hStat )
    nPos    := ETATSMAJ->( FieldPos( cChamp ) )
    nPosCle := ETATSMAJ->( FieldPos( Cfg( "RETRAIT", "CHAMP_CLE", "NUMERODOSS" ) ) )
    ETATSMAJ->( dbGoto( nRec ) )
+   IF lSiVide .AND. ! Empty( ETATSMAJ->( FieldGet( nPos ) ) )
+      RETURN ""                    /* deja renseigne : rien a faire */
+   ENDIF
    IF ! AllTrim( ToS( ETATSMAJ->( FieldGet( nPosCle ) ) ) ) == cCA
       Compte( hStat, cChamp + " ERREUR" )
       RETURN "  [" + cChamp + " non mis a jour : fiche deplacee]"
@@ -1430,9 +1441,9 @@ STATIC FUNCTION NoteDateSurveil( cCA, hStat )
    xAncien := ETATSMAJ->( FieldGet( nPos ) )
    DO CASE
    CASE ValType( xAncien ) == "D"
-      ETATSMAJ->( FieldPut( nPos, Date() ) )
+      ETATSMAJ->( FieldPut( nPos, dDate ) )
    CASE ValType( xAncien ) == "C"
-      ETATSMAJ->( FieldPut( nPos, DToC( Date() ) ) )
+      ETATSMAJ->( FieldPut( nPos, DToC( dDate ) ) )
    OTHERWISE
       ETATSMAJ->( dbRUnlock( nRec ) )
       Compte( hStat, cChamp + " ERREUR" )
@@ -1441,7 +1452,7 @@ STATIC FUNCTION NoteDateSurveil( cCA, hStat )
    ETATSMAJ->( dbCommit() )
    ETATSMAJ->( dbRUnlock( nRec ) )
    Compte( hStat, cChamp + " MAJ" )
-   cRes := "  [" + cChamp + " = " + DToC( Date() ) + ;
+   cRes := "  [" + cChamp + " = " + DToC( dDate ) + ;
            iif( Empty( xAncien ), "", ", avant " + iif( ValType( xAncien ) == "D", DToC( xAncien ), AllTrim( xAncien ) ) ) + "]"
 
    RETURN cRes
@@ -2470,7 +2481,7 @@ STATIC PROCEDURE MiseEnSurveillance()
    LOCAL cChSerie := ChampSerie(), nPosSerie
    /* fiches lues et ecartees (avec le motif), au total et pour la serie en cours */
    LOCAL hCpt := { => }, hCptSerie := { => }
-   LOCAL hExclus := NIL, cDateSurv
+   LOCAL hExclus := NIL, cDateSurv, cStatCle, cCALigne, dLigne
 
    IF ! hb_FileExists( cFicDeb )
       CsLog( "ERREUR : fichier debiteurs introuvable : " + cFicDeb )
@@ -2677,12 +2688,35 @@ STATIC PROCEDURE MiseEnSurveillance()
       ENDIF
       cCle := cSerie + "|" + cSirenOri
 
-      IF hb_HHasKey( hVu, cCle ) .OR. DejaTraite( cSerie, cSirenOri, lNom )
+      cStatCle := ""
+      cCALigne := ""
+      dLigne   := CToD( "" )
+      IF hb_HHasKey( hVu, cCle ) .OR. DejaTraite( cSerie, cSirenOri, lNom, @cStatCle, @cCALigne, @dLigne )
          Ecart( hCpt, hCptSerie, "DEJA_TRAITE" )
+         /* dossier deja sous surveillance (lui-meme ou en double d'un autre dossier) : date de surveillance */
+         IF hb_HHasKey( hVu, cCle )
+            /* doublon d'un dossier traite dans ce passage : date du jour, comme ce dossier */
+            IF hVu[ cCle ] == "AJOUTE" .OR. hVu[ cCle ] == "DEJA"
+               cDateSurv := NoteDateSurveil( cCA, hStat )
+               IF ! Empty( cDateSurv )
+                  CsLog( PadR( cSerie, Max( 3, Len( cSerie ) + 1 ) ) + PadR( cSiren, 9 ) + iif( lNom, "* ", "  " ) + "DOUBLE     " + ;
+                         cCA + " (meme societe que le dossier traite juste avant)" + cDateSurv )
+               ENDIF
+            ENDIF
+         ELSEIF cStatCle == "AJOUTE" .OR. cStatCle == "DEJA"
+            /* deja surveille lors d'un passage precedent : seulement si le champ est vide (rattrapage) ;
+               le dossier de la ligne du suivi recoit la date de cette ligne, un doublon la date du jour */
+            cDateSurv := NoteDateSurveil( cCA, hStat, iif( cCA == cCALigne, dLigne, Date() ), .T. )
+            IF ! Empty( cDateSurv )
+               CsLog( PadR( cSerie, Max( 3, Len( cSerie ) + 1 ) ) + PadR( cSiren, 9 ) + iif( lNom, "* ", "  " ) + ;
+                      iif( cCA == cCALigne, "SURVEILLE  " + cCA + " (depuis le " + DToC( dLigne ) + ")", ;
+                           "DOUBLE     " + cCA + " (meme societe que le dossier " + cCALigne + ")" ) + cDateSurv )
+            ENDIF
+         ENDIF
          DEB->( dbSkip() )
          LOOP
       ENDIF
-      hVu[ cCle ] := .T.
+      hVu[ cCle ] := ""
 
       hRes := { "SERIE" => cSerie, "CA" => cCA, "CODERELA" => cRela, "NOM_DEB" => cNom, ;
                 "LIMITE" => iif( nPosLim > 0, DEB->( FieldGet( nPosLim ) ), NIL ), ;
@@ -2733,6 +2767,7 @@ STATIC PROCEDURE MiseEnSurveillance()
 
       EcritSuivi( hRes )
       Compte( hStat, hRes[ "STATUT" ] )
+      hVu[ cCle ] := hRes[ "STATUT" ]      /* pour les doublons de ce dossier lus ensuite */
       /* dossier sous surveillance : date du jour dans le fichier des etats ([RETRAIT] CHAMP_DATE_SURVEIL) */
       cDateSurv := ""
       IF hRes[ "STATUT" ] == "AJOUTE" .OR. hRes[ "STATUT" ] == "DEJA"
@@ -4003,7 +4038,7 @@ STATIC FUNCTION CdpDbf()
 /* .T. si la serie + SIREN a deja ete traitee avec succes (mode REEL).
    Recherche par nom : les INTROUVABLE et A_VERIFIER ne sont pas relances
    (corriger le nom / l'adresse, renseigner le SIREN, ou supprimer la ligne du suivi pour relancer). */
-STATIC FUNCTION DejaTraite( cSerie, cSirenOri, lNom )
+STATIC FUNCTION DejaTraite( cSerie, cSirenOri, lNom, cStatut, cCALigne, dLigne )
 
    LOCAL cCle := PadR( cSerie, Len( SUIVI->SERIE ) ) + PadR( cSirenOri, Len( SUIVI->SIREN_ORI ) ), lDeja := .F.
    LOCAL aFinis := iif( lNom, { "AJOUTE", "DEJA", "INVALIDE", "INTROUVABLE", "A_VERIFIER", "REJETE" }, { "AJOUTE", "DEJA", "INVALIDE" } )
@@ -4018,6 +4053,12 @@ STATIC FUNCTION DejaTraite( cSerie, cSirenOri, lNom )
             lDeja := .T.
          ELSEIF AllTrim( SUIVI->STATUT ) == "RETIRE"
             lDeja := .F.
+         ENDIF
+         IF AScan( aFinis, AllTrim( SUIVI->STATUT ) ) > 0 .OR. AllTrim( SUIVI->STATUT ) == "RETIRE"
+            /* derniere ligne qui compte : statut, dossier et date (date de surveillance des doublons) */
+            cStatut  := AllTrim( SUIVI->STATUT )
+            cCALigne := AllTrim( SUIVI->CA )
+            dLigne   := SUIVI->DATE_TRT
          ENDIF
       ENDIF
       SUIVI->( dbSkip() )
